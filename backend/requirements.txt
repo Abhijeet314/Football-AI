@@ -1,0 +1,21 @@
+# Common application dependencies. Install `inference` and the pinned sports repo in README.md.
+fastapi==0.143.3
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+python-dotenv==1.2.4
+groq>=0.31.0
+opencv-python==4.12.0.88
+numpy==2.2.6
+transformers==5.20.1
+scikit-learn==1.7.2
+umap-learn==0.5.12
+more-itertools==11.1.0
+tqdm==4.70.0
+supervision==0.30.9
+Pillow>=12.3.0,<13.0.0
+sentencepiece
+protobuf
+torch>=2.6.0
+torchvision>=0.21.0
+imageio-ffmpeg>=0.5.1
+pytest>=8.0.0

@@ -1,0 +1,11 @@
+backend/.env
+backend/.venv/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]
+storage/jobs/*
+!storage/jobs/.gitkeep
+
+storage/jobs.sqlite3*
+storage/**/jobs.sqlite3*
