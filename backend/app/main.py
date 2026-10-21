@@ -10,7 +10,7 @@ from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from .config import JOBS_DIR, MAX_UPLOAD_MB, MAX_CLIP_SECONDS, GROQ_API_KEY, GROQ_MODEL
+from .config import JOBS_DIR, MAX_CLIP_SECONDS, GROQ_API_KEY, GROQ_MODEL
 from .jobs import create_job, get_job, job_directory, list_jobs
 from .device import get_device_info
 from .processor import probe_video, run_processing
@@ -37,7 +37,6 @@ def health():
         "status": "ok",
         "service": "football-analytics-api",
         "max_clip_seconds": MAX_CLIP_SECONDS,
-        "max_upload_mb": MAX_UPLOAD_MB,
         "chat_provider": "groq" if GROQ_API_KEY else "metrics_fallback",
         "chat_mode": "groq" if GROQ_API_KEY else "metrics_fallback",
         "chat_model": GROQ_MODEL if GROQ_API_KEY else None,
@@ -50,7 +49,7 @@ def recent_jobs(limit: int = 30):
     return {"jobs": list_jobs(limit)}
 
 @app.post("/api/jobs", status_code=202)
-async def upload_video(background_tasks: BackgroundTasks, file: Annotated[UploadFile, File(description="Football video up to configured duration and upload-size limits")]):
+async def upload_video(background_tasks: BackgroundTasks, file: Annotated[UploadFile, File(description="Football video up to the configured duration limit")]):
     filename = Path(file.filename or "football_clip.mp4").name
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -60,21 +59,14 @@ async def upload_video(background_tasks: BackgroundTasks, file: Annotated[Upload
     job_dir = JOBS_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=False)
     input_path = job_dir / stored_name
-    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
-    total = 0
     try:
         with input_path.open("wb") as out:
             while True:
                 chunk = await file.read(1024 * 1024)
                 if not chunk:
                     break
-                total += len(chunk)
-                if total > max_bytes:
-                    out.close()
-                    shutil.rmtree(job_dir, ignore_errors=True)
-                    raise HTTPException(status_code=413, detail=f"File exceeds the {MAX_UPLOAD_MB} MB upload limit.")
                 out.write(chunk)
-        if total == 0:
+        if input_path.stat().st_size == 0:
             shutil.rmtree(job_dir, ignore_errors=True)
             raise HTTPException(status_code=400, detail="The uploaded file is empty.")
         try:

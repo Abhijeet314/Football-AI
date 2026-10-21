@@ -1,7 +1,7 @@
 # Final full-half update notes
 
-- Raises the configurable max clip duration to 90 minutes and upload size to 4 GB.
-- Uses 8 FPS nominal sampling for short validation clips and 2 FPS for clips at/over the long-match threshold.
+- Current profile supersedes the original limits below: maximum clip duration is 3 hours (10800 seconds), with no application-level upload-size limit.
+- Uses a nominal 10 FPS sampling target for short and long matches; actual cadence depends on source FPS and frame stride.
 - Disables annotated-video rendering by default; raw JSON, meaningful JSON, analytics and diagnostics remain enabled.
 - Retains SigLIP/UMAP/K-means team classification with a capped, distributed crop set and conservative jersey-colour fast path for clearly separated clusters.
 - Adds conservative short-tracklet merging, improved class-specific detection handling, ball confidence/continuity selection, and data-quality/diagnostic fields.

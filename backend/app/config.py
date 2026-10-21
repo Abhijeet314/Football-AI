@@ -13,13 +13,12 @@ STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(STORAGE_DIR / "jobs.sqlite3"))).resolve()
 
 # Long-match support is configurable. Processing time scales with duration * SAMPLE_FPS.
-MAX_CLIP_SECONDS = float(os.getenv("MAX_CLIP_SECONDS", "5400"))
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))
-SAMPLE_FPS = max(0.5, float(os.getenv("SAMPLE_FPS", "8")))
+MAX_CLIP_SECONDS = float(os.getenv("MAX_CLIP_SECONDS", "10800"))
+SAMPLE_FPS = max(0.5, float(os.getenv("SAMPLE_FPS", "10")))
 FIELD_DETECTION_INTERVAL = max(1, int(os.getenv("FIELD_DETECTION_INTERVAL", "12")))
-# Long broadcast halves use a lower cadence to make local full-half processing feasible.
+# Keep the same 10 FPS target for short clips and long matches.
 LONG_MATCH_THRESHOLD_SECONDS = max(60.0, float(os.getenv("LONG_MATCH_THRESHOLD_SECONDS", "120")))
-LONG_MATCH_SAMPLE_FPS = max(0.5, float(os.getenv("LONG_MATCH_SAMPLE_FPS", "2")))
+LONG_MATCH_SAMPLE_FPS = max(0.5, float(os.getenv("LONG_MATCH_SAMPLE_FPS", "10")))
 LONG_MATCH_FIELD_DETECTION_INTERVAL = max(1, int(os.getenv("LONG_MATCH_FIELD_DETECTION_INTERVAL", "12")))
 DETECTION_MAX_DIM = int(os.getenv("DETECTION_MAX_DIM", "1280"))
 VISION_DEVICE = os.getenv("VISION_DEVICE", "auto").strip().lower()

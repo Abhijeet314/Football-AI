@@ -10,11 +10,10 @@ ENV_PATH = BACKEND_DIR / ".env"
 
 # Update these values while preserving all API keys and unrelated settings.
 PROFILE = {
-    "MAX_CLIP_SECONDS": "5400",
-    "MAX_UPLOAD_MB": "4096",
-    "SAMPLE_FPS": "8",
+    "MAX_CLIP_SECONDS": "10800",
+    "SAMPLE_FPS": "10",
     "LONG_MATCH_THRESHOLD_SECONDS": "120",
-    "LONG_MATCH_SAMPLE_FPS": "2",
+    "LONG_MATCH_SAMPLE_FPS": "10",
     "FIELD_DETECTION_INTERVAL": "12",
     "LONG_MATCH_FIELD_DETECTION_INTERVAL": "12",
     "DETECTION_MAX_DIM": "1280",
@@ -27,6 +26,7 @@ PROFILE = {
     "TEAM_PREDICTION_BATCH_SIZE": "24",
     "TEAM_PREDICTION_FLUSH_INTERVAL_FRAMES": "8",
     "TEAM_VOTES_PER_TRACK": "1",
+    "POSSESSION_DISTANCE_UNITS": "750",
     "TRACKER_LOST_BUFFER_30FPS": "120",
     "TRACK_MINIMUM_CONSECUTIVE_FRAMES": "2",
     "TRACK_ACTIVATION_THRESHOLD": "0.25",
@@ -71,6 +71,8 @@ def main() -> int:
             output.append(line)
             continue
         key = line.split("=", 1)[0].strip()
+        if key == "MAX_UPLOAD_MB":
+            continue
         if key not in PROFILE:
             output.append(line)
             continue
@@ -92,7 +94,7 @@ def main() -> int:
     print("Full-match profile applied successfully.")
     print(f"Backup created: {backup.name}")
     print("API keys and unrelated .env settings were preserved.")
-    print("Short clips (<2 minutes): 8 FPS; longer videos: 2 FPS; max duration: 90 minutes; max upload: 4 GB.")
+    print("Short clips (<2 minutes): 10 FPS; longer videos: 10 FPS; max duration: 3 hours; no application-level upload-size limit.")
     print("Restart the backend for the settings to take effect.")
     return 0
 

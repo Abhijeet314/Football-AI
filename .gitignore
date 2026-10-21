@@ -1,4 +1,5 @@
 backend/.env
+backend/.env.before-*
 backend/.venv/
 frontend/node_modules/
 frontend/dist/

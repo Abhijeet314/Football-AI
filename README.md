@@ -42,9 +42,9 @@ This update prepares the current project for testing a full football half while 
 
 ## Processing profile
 
-- Upload duration limit: 90 minutes (`MAX_CLIP_SECONDS=5400`).
-- Upload size limit: 4 GB (`MAX_UPLOAD_MB=4096`), suitable for the approximately 1 GB 720p half described for this project.
-- Clips shorter than 2 minutes use nominal 8 FPS sampling; longer videos use nominal 2 FPS sampling to keep local processing feasible. At 25 source FPS the sampled cadence is approximately 1.92 FPS due to integer frame stride.
+- Upload duration limit: 3 hours (`MAX_CLIP_SECONDS=10800`), allowing a complete match recording with halftime, extra time, stoppage, and celebrations.
+- The application does not impose an upload-size limit. Available disk space and any reverse-proxy/server limits still apply.
+- Clips shorter than 2 minutes and longer matches both use a nominal 10 FPS sampling target. Actual cadence depends on source FPS and frame stride.
 - Pitch-keypoint detection is refreshed every 12 sampled frames by default.
 - Annotated video rendering is disabled by default. The pipeline writes `raw_match.json`, `meaningful_match.json`, `analytics.json`, and `pipeline_diagnostics.json`.
 - Classifier training uses 16 distributed sample frames and caps crops at 120 by default. The SigLIP + UMAP + K-means method is retained. A conservative jersey-colour shortcut is enabled only when training clusters are clearly separated; ambiguous examples still use SigLIP.

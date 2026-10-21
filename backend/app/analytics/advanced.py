@@ -214,7 +214,9 @@ def _smooth_owner(states: list[dict]) -> list[dict]:
 
 
 def _possession_and_events(times, players_by_time, ball_by_time, width, height, sample_interval):
-    possession_radius = float(os.getenv("POSSESSION_DISTANCE_UNITS", "550"))
+    # A moderate increase helps account for sparse 10 FPS sampling and imperfect
+    # ball/player localization. This remains an experimental proximity estimate.
+    possession_radius = float(os.getenv("POSSESSION_DISTANCE_UNITS", "750"))
     minimum_ball_confidence = float(os.getenv("POSSESSION_MIN_BALL_CONFIDENCE", "0.25"))
     pass_min_displacement = float(os.getenv("PASS_MIN_DISPLACEMENT_UNITS", "300"))
     max_event_gap = float(os.getenv("EVENT_MAX_GAP_SECONDS", "1.0"))

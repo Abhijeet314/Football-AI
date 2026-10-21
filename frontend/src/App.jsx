@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import remarkGfm from 'remark-gfm';
 import {
-  Activity, ArrowUpRight, BarChart3, Bot, CheckCircle2, ChevronDown, ChevronRight,
+  Activity, ArrowUpRight, BarChart3, Bot, CheckCircle2, ChevronDown, ChevronRight, CircleAlert,
   Clock3, Compass, Eye, FastForward, FileVideo, Flame, Gauge, Goal, Layers,
   LoaderCircle, Play, Pause, RotateCcw, Send, Shield, Sparkles, Target, UploadCloud, Users, Video, X, Zap
 } from 'lucide-react';
@@ -10,9 +11,51 @@ import {
 } from 'recharts';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '');
+const ReactMarkdown = lazy(() => import('react-markdown'));
 const TEAM_COLORS = { 0: '#57c7ff', 1: '#ff6ea8' };
 const PITCH_W = 12000;
 const PITCH_H = 7000;
+
+// Convert literal <br> tags commonly returned inside Markdown table cells into
+// safe Markdown break nodes. Raw HTML stays disabled in ReactMarkdown.
+function remarkBreakTags() {
+  return (tree) => {
+    const visit = (node) => {
+      if (!Array.isArray(node.children)) return;
+      node.children = node.children.map((child) => {
+        if (child.type === 'html' && /^<br\s*\/?\s*>$/i.test(child.value?.trim() || '')) {
+          return { type: 'break' };
+        }
+        visit(child);
+        return child;
+      });
+    };
+    visit(tree);
+  };
+}
+
+const CHAT_MARKDOWN_COMPONENTS = {
+  h1: ({ children }) => <h1 className="md-heading md-h1">{children}</h1>,
+  h2: ({ children }) => <h2 className="md-heading md-h2">{children}</h2>,
+  h3: ({ children }) => <h3 className="md-heading md-h3">{children}</h3>,
+  h4: ({ children }) => <h4 className="md-heading md-h4">{children}</h4>,
+  p: ({ children }) => <p className="md-paragraph">{children}</p>,
+  strong: ({ children }) => <strong className="md-strong">{children}</strong>,
+  em: ({ children }) => <em className="md-emphasis">{children}</em>,
+  del: ({ children }) => <del className="md-deleted">{children}</del>,
+  ul: ({ children }) => <ul className="md-list md-unordered">{children}</ul>,
+  ol: ({ children }) => <ol className="md-list md-ordered">{children}</ol>,
+  li: ({ children }) => <li className="md-list-item">{children}</li>,
+  blockquote: ({ children }) => <blockquote className="md-quote">{children}</blockquote>,
+  table: ({ children }) => <div className="md-table-wrap"><table className="md-table">{children}</table></div>,
+  thead: ({ children }) => <thead>{children}</thead>,
+  th: ({ children }) => <th>{children}</th>,
+  td: ({ children }) => <td>{children}</td>,
+  a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
+  code: ({ children, className }) => <code className={`md-code ${className || ''}`}>{children}</code>,
+  pre: ({ children }) => <pre className="md-code-block">{children}</pre>,
+  hr: () => <hr className="md-rule" />,
+};
 
 async function api(path, options = {}) {
   const response = await fetch(`${API_BASE}${path}`, options);
@@ -249,17 +292,115 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
   );
 }
 
+function CentroidPitchReplay({ matchData, fallbackTimeline = [], duration = 30 }) {
+  const [time, setTime] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const frameRef = useRef(null);
+  const previousRef = useRef(null);
+  const timeline = useMemo(() => {
+    const byTime = new Map();
+    for (const player of matchData?.players || []) {
+      for (const point of player.trajectory || []) {
+        const timestamp = Number(point.timestamp);
+        const team = point.team ?? player.team;
+        if (!Number.isFinite(timestamp) || ![0, 1].includes(team) || !Number.isFinite(Number(point.x)) || !Number.isFinite(Number(point.y))) continue;
+        const key = Number(timestamp.toFixed(3));
+        if (!byTime.has(key)) byTime.set(key, { timestamp: key, teams: [{ x: 0, y: 0, n: 0 }, { x: 0, y: 0, n: 0 }] });
+        const aggregate = byTime.get(key).teams[team];
+        aggregate.x += Number(point.x) / PITCH_W;
+        aggregate.y += Number(point.y) / PITCH_H;
+        aggregate.n += 1;
+      }
+    }
+    const samples = [...byTime.values()].sort((a, b) => a.timestamp - b.timestamp).map((row) => ({
+      timestamp: row.timestamp,
+      positions: row.teams.map((team) => team.n ? { x: team.x / team.n, y: team.y / team.n } : null),
+    }));
+    if (samples.length) return samples;
+    return fallbackTimeline.map((row) => ({
+      timestamp: row.start_seconds,
+      positions: [0, 1].map((team) => {
+        const position = row[`team_${team}`]?.average_position;
+        return position ? { x: position.x_percent_of_pitch / 100, y: position.y_percent_of_pitch / 100 } : null;
+      }),
+    }));
+  }, [matchData, fallbackTimeline]);
+  let low = 0;
+  let high = timeline.length - 1;
+  let currentIndex = 0;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    if (timeline[mid].timestamp <= time) { currentIndex = mid; low = mid + 1; }
+    else high = mid - 1;
+  }
+  const current = timeline[currentIndex];
+  const points = [0, 1].map((team) => timeline.slice(0, currentIndex + 1).map((row) => row.positions[team]).filter(Boolean));
+  const toX = (x) => 20 + x * 680;
+  const toY = (y) => 20 + y * 370;
+
+  useEffect(() => {
+    if (!playing) return undefined;
+    const step = (now) => {
+      if (previousRef.current == null) previousRef.current = now;
+      const elapsed = (now - previousRef.current) / 1000;
+      previousRef.current = now;
+      setTime((value) => Math.min(duration, value + elapsed));
+      frameRef.current = requestAnimationFrame(step);
+    };
+    frameRef.current = requestAnimationFrame(step);
+    return () => {
+      if (frameRef.current) cancelAnimationFrame(frameRef.current);
+      previousRef.current = null;
+    };
+  }, [playing, duration]);
+  useEffect(() => {
+    if (playing && time >= duration) setPlaying(false);
+  }, [playing, time, duration]);
+
+  const activePositions = current?.positions || [null, null];
+  return (
+    <div className="centroid-replay">
+      {!timeline.length ? <div className="empty-state">Centroid positions are unavailable for this match.</div> : (
+        <>
+          <div className="pitch-frame">
+            <PitchBackground width={720} height={410} padding={20}>
+              {[0, 1].map((team) => {
+                const track = points[team];
+                const position = activePositions[team];
+                return <g key={team}>
+                  {track.length > 1 && <polyline points={track.map((p) => `${toX(p.x)},${toY(p.y)}`).join(' ')} fill="none" stroke={TEAM_COLORS[team]} strokeWidth="3" strokeOpacity=".55" />}
+                  {position && <g>
+                    <circle cx={toX(position.x)} cy={toY(position.y)} r="10" fill={TEAM_COLORS[team]} stroke="#fff" strokeWidth="2" />
+                    <text x={toX(position.x)} y={toY(position.y) + 4} textAnchor="middle" fill="#06121d" fontSize="8" fontWeight="bold">T{team}</text>
+                  </g>}
+                </g>;
+              })}
+            </PitchBackground>
+          </div>
+          <div className="replay-controls">
+            <button type="button" onClick={() => { if (time >= duration) setTime(0); setPlaying((v) => !v); }} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
+            <button type="button" onClick={() => { setPlaying(false); setTime(0); }} title="Restart"><RotateCcw size={14} /></button>
+            <input type="range" min="0" max={duration || 1} step="0.1" value={Math.min(time, duration)} onChange={(e) => { setPlaying(false); setTime(Number(e.target.value)); }} />
+            <span>{fmt(time, 1)}s / {fmt(duration, 1)}s</span>
+          </div>
+          <div className="replay-legend"><span><i style={{ background: TEAM_COLORS[0] }} /> Team 0 centroid</span><span><i style={{ background: TEAM_COLORS[1] }} /> Team 1 centroid</span><span>Sample: {current ? `${fmt(current.timestamp, 2)}s` : '—'}</span></div>
+        </>
+      )}
+    </div>
+  );
+}
+
 // 3x3 Territorial Dominance Grid
-function TerritorialGrid({ occupancy, possession }) {
+function TerritorialGrid({ occupancy }) {
   const t0Zones = occupancy?.team_0?.zones || [];
   const t1Zones = occupancy?.team_1?.zones || [];
 
-  const getZoneObs = (list, name) => list.find((z) => z.zone === name)?.observation_share_pct || 0;
+  const getZoneObs = (list, name) => list.find((z) => z.zone === name)?.observation_share_pct ?? 0;
 
   const zoneNames = [
-    ['defensive_third_left', 'defensive_third_center', 'defensive_third_right'],
-    ['middle_third_left', 'middle_third_center', 'middle_third_right'],
-    ['attacking_third_left', 'attacking_third_center', 'attacking_third_right'],
+    ['x_third_1_y_lane_1', 'x_third_1_y_lane_2', 'x_third_1_y_lane_3'],
+    ['x_third_2_y_lane_1', 'x_third_2_y_lane_2', 'x_third_2_y_lane_3'],
+    ['x_third_3_y_lane_1', 'x_third_3_y_lane_2', 'x_third_3_y_lane_3'],
   ];
 
   const gridData = [0, 1].map((teamId) => {
@@ -283,7 +424,8 @@ function TerritorialGrid({ occupancy, possession }) {
           <div className="tg-cells">
             {gridData[teamId].flat().map((cell, idx) => {
               const alpha = Math.min(0.85, 0.12 + (cell.val / 25) * 0.73);
-              const label = cell.zone.replace('_third', '').replace('_', ' ');
+              const [third, lane] = cell.zone.match(/x_third_(\d)_y_lane_(\d)/)?.slice(1) || [];
+              const label = third ? `third ${third} · lane ${lane}` : cell.zone;
               return (
                 <div
                   key={idx}
@@ -302,9 +444,9 @@ function TerritorialGrid({ occupancy, possession }) {
             })}
           </div>
           <div className="tg-zone-labels">
-            <span>← DEFENSE</span>
-            <span>MIDFIELD</span>
-            <span>ATTACK →</span>
+            <span>← X THIRD 1</span>
+            <span>X THIRD 2</span>
+            <span>X THIRD 3 →</span>
           </div>
         </div>
       ))}
@@ -313,56 +455,37 @@ function TerritorialGrid({ occupancy, possession }) {
 }
 
 // Single Player Trajectory & Heatmap Pitch
-function SinglePlayerPitch({ player, pitchW = 720, pitchH = 410, padding = 20 }) {
-  if (!player?.trajectory?.length) {
+function SinglePlayerPitch({ player, players = [], pitchW = 720, pitchH = 410, padding = 20 }) {
+  const trajectories = players.length ? players.filter((p) => p?.trajectory?.length) : (player?.trajectory?.length ? [player] : []);
+  if (!trajectories.length) {
     return (
       <div className="empty-state" style={{ padding: '60px 20px' }}>
-        No trajectory coordinates available for Track #{player?.track_id}.
+        No trajectory coordinates available for the selected tracks.
       </div>
     );
   }
 
-  const traj = player.trajectory;
   const toSvgX = (x) => padding + (x / PITCH_W) * (pitchW - 2 * padding);
   const toSvgY = (y) => padding + (y / PITCH_H) * (pitchH - 2 * padding);
-
-  const pathD = traj.reduce((acc, pt, i) => {
-    const sx = toSvgX(pt.x);
-    const sy = toSvgY(pt.y);
-    return i === 0 ? `M ${sx} ${sy}` : `${acc} L ${sx} ${sy}`;
-  }, '');
-
-  const startPt = traj[0];
-  const endPt = traj[traj.length - 1];
-  const teamColor = TEAM_COLORS[player.team] || '#57c7ff';
+  const colors = ['#57c7ff', '#ff6ea8', '#82e2b7', '#ffc76b', '#a994ff', '#ff8e75'];
 
   return (
     <div className="pitch-frame">
       <PitchBackground width={pitchW} height={pitchH} padding={padding}>
-        {/* Trajectory line */}
-        <path d={pathD} fill="none" stroke={teamColor} strokeWidth="2.5" strokeOpacity="0.45" strokeDasharray="3 3" />
-
-        {/* Heat dots */}
-        {traj.map((pt, i) => (
-          <circle
-            key={i}
-            cx={toSvgX(pt.x)}
-            cy={toSvgY(pt.y)}
-            r="5"
-            fill={teamColor}
-            opacity="0.25"
-          />
-        ))}
-
-        {/* Start Point */}
-        <circle cx={toSvgX(startPt.x)} cy={toSvgY(startPt.y)} r="7" fill="#82e2b7" stroke="#061a12" strokeWidth="2" />
-        {/* End Point */}
-        <circle cx={toSvgX(endPt.x)} cy={toSvgY(endPt.y)} r="7" fill="#ff6e83" stroke="#1f0910" strokeWidth="2" />
+        {trajectories.map((item, index) => {
+          const traj = item.trajectory;
+          const color = colors[index % colors.length];
+          const path = traj.map((pt) => `${toSvgX(pt.x)},${toSvgY(pt.y)}`).join(' ');
+          return <g key={item.track_id}>
+            {traj.length > 1 && <polyline points={path} fill="none" stroke={color} strokeWidth="2.5" strokeOpacity=".55" strokeDasharray="3 3" />}
+            {traj.map((pt, i) => <circle key={i} cx={toSvgX(pt.x)} cy={toSvgY(pt.y)} r="4" fill={color} opacity=".3" />)}
+            <circle cx={toSvgX(traj[0].x)} cy={toSvgY(traj[0].y)} r="6" fill={color} stroke="#061a12" strokeWidth="2" />
+            <circle cx={toSvgX(traj.at(-1).x)} cy={toSvgY(traj.at(-1).y)} r="6" fill={color} stroke="#fff" strokeWidth="2" />
+          </g>;
+        })}
       </PitchBackground>
       <div className="pitch-caption">
-        <span><i style={{ background: '#82e2b7' }} /> Start: {startPt.timestamp.toFixed(1)}s</span>
-        <span><i style={{ background: '#ff6e83' }} /> Finish: {endPt.timestamp.toFixed(1)}s</span>
-        <span>{traj.length} observed samples</span>
+        {trajectories.map((item, index) => <span key={item.track_id}><i style={{ background: colors[index % colors.length] }} /> #{item.track_id} · {item.trajectory.length} samples</span>)}
       </div>
     </div>
   );
@@ -370,6 +493,7 @@ function SinglePlayerPitch({ player, pitchW = 720, pitchH = 410, padding = 20 })
 
 // Passing Network Pitch
 function PassingNetworkPitch({ passingNetwork = [] }) {
+  const [visibleCount, setVisibleCount] = useState(15);
   if (!passingNetwork.length) {
     return <div className="empty-state">No candidate passing links recorded.</div>;
   }
@@ -388,7 +512,7 @@ function PassingNetworkPitch({ passingNetwork = [] }) {
             </tr>
           </thead>
           <tbody>
-            {passingNetwork.slice(0, 15).map((edge, i) => (
+            {passingNetwork.slice(0, visibleCount).map((edge, i) => (
               <tr key={i}>
                 <td><b>#{edge.from_track_id}</b></td>
                 <td><b>#{edge.to_track_id}</b></td>
@@ -403,6 +527,10 @@ function PassingNetworkPitch({ passingNetwork = [] }) {
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="list-pagination">
+        <span>Showing {Math.min(visibleCount, passingNetwork.length)} of {passingNetwork.length} links</span>
+        {visibleCount < passingNetwork.length && <button className="button-secondary" onClick={() => setVisibleCount((n) => n + 15)}>Show 15 more</button>}
       </div>
     </div>
   );
@@ -591,7 +719,11 @@ function ChatPanel({ jobId }) {
         {messages.map((m, i) => (
           <div key={i} className={`chat-message ${m.role}`}>
             <div className="chat-avatar">{m.role === 'assistant' ? <Sparkles size={14} /> : <Users size={14} />}</div>
-            <div className="chat-bubble">{m.content}</div>
+            <div className="chat-bubble">
+              {m.role === 'assistant'
+                ? <div className="chat-markdown"><Suspense fallback={<span>Formatting response…</span>}><ReactMarkdown remarkPlugins={[remarkGfm, remarkBreakTags]} components={CHAT_MARKDOWN_COMPONENTS}>{m.content}</ReactMarkdown></Suspense></div>
+                : m.content}
+            </div>
           </div>
         ))}
         {loading && (
@@ -621,9 +753,15 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
   const spatial = advanced.spatial_control_proxy || {};
   const duration = overview.duration_seconds || 30;
 
-  const t0Pct = possession.team_0_possession_pct_of_assigned_time ?? 50;
-  const t1Pct = possession.team_1_possession_pct_of_assigned_time ?? 50;
-  const unassignedPct = Math.max(0, 100 - (t0Pct + t1Pct));
+  const possessionAvailable = possession.status === 'experimental_estimate'
+    && possession.team_0_possession_pct_of_assigned_time != null
+    && possession.team_1_possession_pct_of_assigned_time != null;
+  const t0Pct = possession.team_0_possession_pct_of_assigned_time;
+  const t1Pct = possession.team_1_possession_pct_of_assigned_time;
+  const accountedSeconds = Number(possession.sampled_clip_seconds_accounted) || 0;
+  const t0BarPct = accountedSeconds ? (Number(possession.team_0_controlled_seconds_estimate || 0) / accountedSeconds) * 100 : 0;
+  const t1BarPct = accountedSeconds ? (Number(possession.team_1_controlled_seconds_estimate || 0) / accountedSeconds) * 100 : 0;
+  const unassignedPct = Math.max(0, 100 - t0BarPct - t1BarPct);
 
   const shapeTimeline = advanced.team_shape_timeline || [];
   const avgCompactness0 = shapeTimeline.length
@@ -633,19 +771,13 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
     ? shapeTimeline.reduce((acc, w) => acc + (w.team_1?.compactness_index_0_100 || 0), 0) / shapeTimeline.length
     : 50;
 
-  const timelineData = (analytics.timeline || []).map((t) => ({
-    time: `${fmt(t.start_seconds, 0)}s`,
-    team0X: t.team_0?.average_position?.x_percent_of_pitch ?? null,
-    team1X: t.team_1?.average_position?.x_percent_of_pitch ?? null,
-  }));
-
   return (
     <div className="tab-content">
       {/* KPI Cards */}
       <div className="metrics-grid">
         <MetricCard
           label="Possession Breakdown"
-          value={`${fmt(t0Pct, 0)}% : ${fmt(t1Pct, 0)}%`}
+          value={possessionAvailable ? `${fmt(t0Pct, 0)}% : ${fmt(t1Pct, 0)}%` : 'Insufficient data'}
           detail={`T0 ${fmt(possession.team_0_controlled_seconds_estimate)}s | T1 ${fmt(possession.team_1_controlled_seconds_estimate)}s`}
           icon={Activity}
           accent="cyan"
@@ -677,25 +809,25 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
       <div className="panel" style={{ padding: '16px 20px', marginBottom: '17px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div className="panel-eyebrow" style={{ margin: 0 }}>ESTIMATED POSSESSION SPLIT</div>
-          <span style={{ fontSize: '11px', color: '#889bb4' }}>Based on ball-to-player proximity</span>
+          <span style={{ fontSize: '11px', color: '#889bb4' }}>{possessionAvailable ? 'Estimated share of assigned control time' : 'Low ball or player coverage; possession percentage withheld'}</span>
         </div>
         <div className="possession-split">
-          <div className="possession-split-seg t0" style={{ width: `${Math.max(5, t0Pct)}%` }}>
-            Team 0 ({fmt(t0Pct)}%)
+          <div className="possession-split-seg t0" style={{ width: `${t0BarPct}%` }}>
+            {t0BarPct >= 10 ? `Team 0 (${fmt(t0BarPct)}%)` : ''}
           </div>
-          {unassignedPct > 5 && (
+          {unassignedPct > 0 && (
             <div className="possession-split-seg un" style={{ width: `${unassignedPct}%` }}>
-              Contested ({fmt(unassignedPct)}%)
+              {unassignedPct >= 10 ? `Unassigned (${fmt(unassignedPct)}%)` : ''}
             </div>
           )}
-          <div className="possession-split-seg t1" style={{ width: `${Math.max(5, t1Pct)}%` }}>
-            Team 1 ({fmt(t1Pct)}%)
+          <div className="possession-split-seg t1" style={{ width: `${t1BarPct}%` }}>
+            {t1BarPct >= 10 ? `Team 1 (${fmt(t1BarPct)}%)` : ''}
           </div>
         </div>
         <div className="possession-legend">
           <span><i style={{ background: TEAM_COLORS[0] }} /> Team 0 ({fmt(possession.team_0_controlled_seconds_estimate)}s)</span>
           <span><i style={{ background: TEAM_COLORS[1] }} /> Team 1 ({fmt(possession.team_1_controlled_seconds_estimate)}s)</span>
-          <span><i style={{ background: '#1d2b3e' }} /> Contested / Loose Ball</span>
+          <span><i style={{ background: '#1d2b3e' }} /> Unassigned / unobserved</span>
         </div>
       </div>
 
@@ -717,29 +849,17 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
         />
       </div>
 
-      {/* Centroid Timeline & Ball Trajectory Flow */}
+      {/* Centroid Pitch Replay & Ball Trajectory Flow */}
       <div className="content-grid two-col">
         <div className="panel">
           <div className="panel-head">
             <div>
               <div className="panel-eyebrow">TEAM FLOW</div>
-              <h3>Centroid X-Position Timeline</h3>
+              <h3>Team Centroid Position Replay</h3>
             </div>
-            <Pill tone="cyan">5-Second Windows</Pill>
+            <Pill tone="cyan">Position over video time</Pill>
           </div>
-          <div className="chart-box">
-            <ResponsiveContainer width="100%" height={230}>
-              <LineChart data={timelineData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#253247" />
-                <XAxis dataKey="time" stroke="#8292ab" tickLine={false} axisLine={false} />
-                <YAxis domain={[0, 100]} stroke="#8292ab" tickLine={false} axisLine={false} tickFormatter={(v) => `${v}%`} />
-                <Tooltip contentStyle={{ background: '#101a2a', border: '1px solid #2c3b50', borderRadius: 12, color: '#f6f8fb' }} />
-                <Legend />
-                <Line type="monotone" dataKey="team0X" name="Team 0 Centroid" stroke={TEAM_COLORS[0]} strokeWidth={2.5} dot={{ r: 3 }} connectNulls />
-                <Line type="monotone" dataKey="team1X" name="Team 1 Centroid" stroke={TEAM_COLORS[1]} strokeWidth={2.5} dot={{ r: 3 }} connectNulls />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          <CentroidPitchReplay matchData={matchData} fallbackTimeline={analytics.timeline || []} duration={duration} />
         </div>
 
         {/* Quick Tactical Highlights */}
@@ -793,6 +913,11 @@ function TabPlayerAnalysis({ analytics, matchData }) {
   const [teamFilter, setTeamFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('observations');
+  const [selectedTrackIds, setSelectedTrackIds] = useState(() => analytics.players?.[0] ? [analytics.players[0].track_id] : []);
+  const [visiblePlayerCount, setVisiblePlayerCount] = useState(50);
+  const [showReplay, setShowReplay] = useState(false);
+  const [showReplayPlayers, setShowReplayPlayers] = useState(true);
+  const [showReplayBall, setShowReplayBall] = useState(false);
 
   const allPlayers = analytics.players || [];
   const filteredPlayers = useMemo(() => {
@@ -807,6 +932,8 @@ function TabPlayerAnalysis({ analytics, matchData }) {
       });
   }, [allPlayers, teamFilter, search, sort]);
 
+  useEffect(() => setVisiblePlayerCount(50), [teamFilter, search, sort]);
+
   const selectedPlayerMeta = useMemo(() => {
     return allPlayers.find((p) => p.track_id === selectedTrackId);
   }, [allPlayers, selectedTrackId]);
@@ -815,6 +942,13 @@ function TabPlayerAnalysis({ analytics, matchData }) {
     if (!matchData?.players) return null;
     return matchData.players.find((p) => p.track_id === selectedTrackId);
   }, [matchData, selectedTrackId]);
+  const selectedMapTracks = useMemo(() => {
+    const ids = new Set(selectedTrackIds.map(String));
+    return (matchData?.players || []).filter((p) => ids.has(String(p.track_id)));
+  }, [matchData, selectedTrackIds]);
+  const replayMatchData = useMemo(() => ({
+    players: showReplayPlayers ? selectedMapTracks : [],
+  }), [selectedMapTracks, showReplayPlayers]);
 
   const controlTime = useMemo(() => {
     const list = analytics.advanced?.player_control_time || [];
@@ -876,7 +1010,18 @@ function TabPlayerAnalysis({ analytics, matchData }) {
                 Team {selectedPlayerMeta.team ?? 'Unknown'}
               </Pill>
             </div>
-            <SinglePlayerPitch player={selectedPlayerTraj || selectedPlayerMeta} />
+            <div className="map-selection-tools">
+              <span>{selectedTrackIds.length} track{selectedTrackIds.length === 1 ? '' : 's'} selected for map</span>
+              <label className="toggle-control"><input type="checkbox" checked={showReplay} onChange={(e) => setShowReplay(e.target.checked)} /> Animated pitch replay</label>
+            </div>
+            <SinglePlayerPitch players={selectedMapTracks} />
+            {showReplay && <>
+              <div className="map-selection-tools replay-toggles">
+                <label className="toggle-control"><input type="checkbox" checked={showReplayPlayers} onChange={(e) => setShowReplayPlayers(e.target.checked)} /> Selected players</label>
+                <label className="toggle-control"><input type="checkbox" checked={showReplayBall} onChange={(e) => setShowReplayBall(e.target.checked)} /> Ball</label>
+              </div>
+            <PitchReplay matchData={replayMatchData} ballTrajectory={showReplayBall ? analytics.ball_analytics?.trajectory || [] : []} duration={analytics.overview?.duration_seconds || 30} />
+            </>}
           </div>
 
           <div className="panel">
@@ -951,11 +1096,12 @@ function TabPlayerAnalysis({ analytics, matchData }) {
                 <th>Time Active</th>
                 <th>Avg Pitch Position (X, Y)</th>
                 <th>Movement Proxy</th>
+                <th>Map</th>
                 <th>Action</th>
               </tr>
             </thead>
             <tbody>
-              {filteredPlayers.map((p) => (
+              {filteredPlayers.slice(0, visiblePlayerCount).map((p) => (
                 <tr
                   key={p.track_id}
                   onClick={() => setSelectedTrackId(p.track_id)}
@@ -979,6 +1125,11 @@ function TabPlayerAnalysis({ analytics, matchData }) {
                   </td>
                   <td>{fmt(p.movement_proxy?.observed_path_length_coordinate_units, 0)} units</td>
                   <td>
+                    <input aria-label={`Add track ${p.track_id} to movement map`} type="checkbox" checked={selectedTrackIds.some((id) => String(id) === String(p.track_id))}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setSelectedTrackIds((ids) => e.target.checked ? [...ids, p.track_id] : ids.filter((id) => String(id) !== String(p.track_id)))} />
+                  </td>
+                  <td>
                     <button
                       className="button-secondary"
                       style={{ padding: '4px 8px', fontSize: '10px' }}
@@ -994,6 +1145,13 @@ function TabPlayerAnalysis({ analytics, matchData }) {
               ))}
             </tbody>
           </table>
+        </div>
+        <div className="list-pagination">
+          <span>Showing {Math.min(visiblePlayerCount, filteredPlayers.length)} of {filteredPlayers.length} tracked players</span>
+          <div>
+            {visiblePlayerCount > 50 && <button className="button-secondary" onClick={() => setVisiblePlayerCount(50)}>Show less</button>}
+            {visiblePlayerCount < filteredPlayers.length && <button className="button-secondary" onClick={() => setVisiblePlayerCount((n) => n + 50)}>Show 50 more</button>}
+          </div>
         </div>
       </div>
     </div>
@@ -1017,8 +1175,8 @@ function TabTacticalAnalysis({ analytics }) {
     t1Width: w.team_1?.lateral_span_pct ?? null,
     t0Length: w.team_0?.longitudinal_span_pct ?? null,
     t1Length: w.team_1?.longitudinal_span_pct ?? null,
-    t0CentroidY: w.team_0?.centroid_y_percent ?? null,
-    t1CentroidY: w.team_1?.centroid_y_percent ?? null,
+    t0CentroidY: w.team_0?.centroid_pct?.y ?? null,
+    t1CentroidY: w.team_1?.centroid_pct?.y ?? null,
   }));
 
   return (
@@ -1032,7 +1190,7 @@ function TabTacticalAnalysis({ analytics }) {
           </div>
           <Pill tone="green">Spatial Distribution</Pill>
         </div>
-        <TerritorialGrid occupancy={zoneOccupancy} possession={possession} />
+        <TerritorialGrid occupancy={zoneOccupancy} />
       </div>
 
       {/* Team Compactness & Width Timeline */}
@@ -1139,6 +1297,9 @@ function TabTacticalAnalysis({ analytics }) {
 // TAB 4: TRANSITIONS & EVENTS
 // ════════════════════════════════════════════════════════════════════════
 function TabTransitionsEvents({ analytics }) {
+  const [passCount, setPassCount] = useState(10);
+  const [carryCount, setCarryCount] = useState(10);
+  const [turnoverCount, setTurnoverCount] = useState(10);
   const advanced = analytics.advanced || {};
   const events = advanced.events || {};
   const transitions = events.transitions || {};
@@ -1206,7 +1367,7 @@ function TabTransitionsEvents({ analytics }) {
           </div>
           {candidatePasses.length > 0 ? (
             <div className="event-list">
-              {candidatePasses.slice(0, 10).map((p, i) => (
+              {candidatePasses.slice(0, passCount).map((p, i) => (
                 <div className="event-row" key={i}>
                   <span>{seconds(p.timestamp_seconds)}</span>
                   <b>Team {p.team}</b>
@@ -1218,6 +1379,7 @@ function TabTransitionsEvents({ analytics }) {
           ) : (
             <div className="empty-state">No pass candidates registered.</div>
           )}
+          {candidatePasses.length > 10 && <div className="list-pagination"><span>Showing {Math.min(passCount, candidatePasses.length)} of {candidatePasses.length}</span>{passCount < candidatePasses.length && <button className="button-secondary" onClick={() => setPassCount((n) => n + 10)}>Show 10 more</button>}</div>}
         </div>
 
         <div className="panel">
@@ -1230,7 +1392,7 @@ function TabTransitionsEvents({ analytics }) {
           </div>
           {(ballCarries.candidate_carries || []).length > 0 ? (
             <div className="event-list">
-              {(ballCarries.candidate_carries || []).slice(0, 10).map((c, i) => (
+              {(ballCarries.candidate_carries || []).slice(0, carryCount).map((c, i) => (
                 <div className="event-row" key={i}>
                   <span>{seconds(c.timestamp_start_seconds)}–{seconds(c.timestamp_end_seconds)}</span>
                   <b>Track #{c.track_id}</b>
@@ -1242,7 +1404,22 @@ function TabTransitionsEvents({ analytics }) {
           ) : (
             <div className="empty-state">No carry candidates registered.</div>
           )}
+          {(ballCarries.candidate_carries || []).length > 10 && <div className="list-pagination"><span>Showing {Math.min(carryCount, ballCarries.candidate_carries.length)} of {ballCarries.candidate_carries.length}</span>{carryCount < ballCarries.candidate_carries.length && <button className="button-secondary" onClick={() => setCarryCount((n) => n + 10)}>Show 10 more</button>}</div>}
         </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head">
+          <div><div className="panel-eyebrow">TRANSITION CANDIDATES</div><h3>Candidate Possession Changes</h3></div>
+          <span className="count-chip">{candidateTurnovers.length} candidates</span>
+        </div>
+        {candidateTurnovers.length ? <div className="event-list">
+          {candidateTurnovers.slice(0, turnoverCount).map((item, index) => <div className="event-row" key={`${item.timestamp_seconds}-${index}`}>
+            <span>{seconds(item.timestamp_seconds)}</span><b>Team {item.from_team} → Team {item.to_team}</b>
+            <span>Track #{item.from_track_id} → Track #{item.to_track_id}</span><Pill tone="amber">Candidate</Pill>
+          </div>)}
+        </div> : <div className="empty-state">No transition candidates recorded.</div>}
+        {candidateTurnovers.length > 10 && <div className="list-pagination"><span>Showing {Math.min(turnoverCount, candidateTurnovers.length)} of {candidateTurnovers.length}</span>{turnoverCount < candidateTurnovers.length && <button className="button-secondary" onClick={() => setTurnoverCount((n) => n + 10)}>Show 10 more</button>}</div>}
       </div>
     </div>
   );
