@@ -1,6 +1,7 @@
 """Durable job metadata backed by SQLite, with per-job JSON mirrors for portability."""
 from __future__ import annotations
 import json
+import shutil
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -180,6 +181,28 @@ def list_jobs(limit: int = 30) -> list[dict[str, Any]]:
             "job_id", "status", "progress", "stage", "message", "error", "created_at",
             "updated_at", "original_filename", "video_info", "overview")})
     return result
+
+
+def delete_job(job_id: str) -> tuple[str, dict[str, Any] | None]:
+    """Remove a finished job and all of its uploaded video/output files."""
+    try:
+        directory = job_directory(job_id)
+    except ValueError:
+        return "not_found", None
+
+    with _LOCK:
+        record = get_job(job_id)
+        if record is None:
+            return "not_found", None
+        if record.get("status") in {"queued", "processing"}:
+            return "active", record
+
+        if directory.exists():
+            shutil.rmtree(directory)
+        with _connect() as conn:
+            conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
+            conn.commit()
+        return "deleted", record
 
 
 init_database()

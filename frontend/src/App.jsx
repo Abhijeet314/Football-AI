@@ -3,7 +3,7 @@ import remarkGfm from 'remark-gfm';
 import {
   Activity, ArrowUpRight, BarChart3, Bot, CheckCircle2, ChevronDown, ChevronRight, CircleAlert,
   Clock3, Compass, Eye, FastForward, FileVideo, Flame, Gauge, Goal, Layers,
-  LoaderCircle, Play, Pause, RotateCcw, Send, Shield, Sparkles, Target, UploadCloud, Users, Video, X, Zap
+  LoaderCircle, Play, Pause, RotateCcw, Send, Shield, Sparkles, Target, Trash2, UploadCloud, Users, Video, X, Zap
 } from 'lucide-react';
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ResponsiveContainer,
@@ -537,7 +537,7 @@ function PassingNetworkPitch({ passingNetwork = [] }) {
 }
 
 // Upload Panel
-function UploadPanel({ onJobCreated, busy, recentJobs = [], onSelectJob }) {
+function UploadPanel({ onJobCreated, busy, recentJobs = [], onSelectJob, onDeleteJob }) {
   const [file, setFile] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
@@ -601,14 +601,21 @@ function UploadPanel({ onJobCreated, busy, recentJobs = [], onSelectJob }) {
         <section className="recent-analyses">
           <div className="mini-heading">Recent match analyses</div>
           {recentJobs.slice(0, 6).map((item) => (
-            <button className="recent-analysis" key={item.job_id} onClick={() => onSelectJob?.(item.job_id)}>
-              <span className="recent-analysis-icon"><FileVideo size={16} /></span>
-              <span className="recent-analysis-copy">
-                <b>{item.original_filename || item.job_id.slice(0, 8)}</b>
-                <small>{item.status} · {new Date(item.created_at).toLocaleString()}</small>
-              </span>
-              <span className={`recent-dot ${item.status}`} />
-            </button>
+            <div className="recent-analysis-row" key={item.job_id}>
+              <button className="recent-analysis" onClick={() => onSelectJob?.(item.job_id)}>
+                <span className="recent-analysis-icon"><FileVideo size={16} /></span>
+                <span className="recent-analysis-copy">
+                  <b>{item.original_filename || item.job_id.slice(0, 8)}</b>
+                  <small>{item.status} · {new Date(item.created_at).toLocaleString()}</small>
+                </span>
+                <span className={`recent-dot ${item.status}`} />
+              </button>
+              <button className="recent-delete-button" type="button" title={`Delete ${item.original_filename || 'match'} and its stored files`}
+                aria-label={`Delete ${item.original_filename || 'match'} and its stored files`}
+                disabled={['queued', 'processing'].includes(item.status)} onClick={() => onDeleteJob?.(item)}>
+                <Trash2 size={15} />
+              </button>
+            </div>
           ))}
         </section>
       )}
@@ -907,30 +914,55 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
 // TAB 2: PLAYER ANALYSIS
 // ════════════════════════════════════════════════════════════════════════
 function TabPlayerAnalysis({ analytics, matchData }) {
-  const [selectedTrackId, setSelectedTrackId] = useState(() => {
-    return analytics.players?.[0]?.track_id || null;
-  });
+  const [selectedTrackId, setSelectedTrackId] = useState(null);
   const [teamFilter, setTeamFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('observations');
-  const [selectedTrackIds, setSelectedTrackIds] = useState(() => analytics.players?.[0] ? [analytics.players[0].track_id] : []);
+  const [selectedTrackIds, setSelectedTrackIds] = useState([]);
   const [visiblePlayerCount, setVisiblePlayerCount] = useState(50);
   const [showReplay, setShowReplay] = useState(false);
   const [showReplayPlayers, setShowReplayPlayers] = useState(true);
   const [showReplayBall, setShowReplayBall] = useState(false);
 
+  const focusPlayer = (trackId) => {
+    setSelectedTrackId(trackId);
+    setSelectedTrackIds((ids) => ids.some((id) => String(id) === String(trackId)) ? ids : [...ids, trackId]);
+  };
+  const toggleMapTrack = (trackId) => {
+    const isSelected = selectedTrackIds.some((id) => String(id) === String(trackId));
+    if (!isSelected) {
+      setSelectedTrackIds((ids) => ids.some((id) => String(id) === String(trackId)) ? ids : [...ids, trackId]);
+      setSelectedTrackId(trackId);
+      return;
+    }
+
+    const remainingIds = selectedTrackIds.filter((id) => String(id) !== String(trackId));
+    setSelectedTrackIds(remainingIds);
+    setSelectedTrackId((current) => String(current) === String(trackId) ? (remainingIds.at(-1) ?? null) : current);
+  };
+
   const allPlayers = analytics.players || [];
   const filteredPlayers = useMemo(() => {
+    const query = search.trim().replace(/^#/, '');
     return allPlayers
       .filter((p) => teamFilter === 'all' || String(p.team) === teamFilter)
-      .filter((p) => String(p.track_id).includes(search.trim()))
+      .filter((p) => String(p.track_id).includes(query))
       .sort((a, b) => {
+        if (query) {
+          const rank = (trackId) => String(trackId) === query ? 0 : String(trackId).startsWith(query) ? 1 : 2;
+          const relevance = rank(a.track_id) - rank(b.track_id);
+          if (relevance) return relevance;
+        }
         if (sort === 'observations') return (b.observations || 0) - (a.observations || 0);
         if (sort === 'movement') return (b.movement_proxy?.observed_path_length_coordinate_units || 0) - (a.movement_proxy?.observed_path_length_coordinate_units || 0);
         if (sort === 'time') return (b.track_span_seconds || 0) - (a.track_span_seconds || 0);
         return 0;
       });
   }, [allPlayers, teamFilter, search, sort]);
+
+  const isSearchingPlayers = search.trim().length > 0;
+  const quickPlayers = filteredPlayers.slice(0, 24);
+  const rosterPlayers = isSearchingPlayers ? filteredPlayers : filteredPlayers.slice(0, visiblePlayerCount);
 
   useEffect(() => setVisiblePlayerCount(50), [teamFilter, search, sort]);
 
@@ -981,14 +1013,14 @@ function TabPlayerAnalysis({ analytics, matchData }) {
 
         {/* Quick chips */}
         <div className="player-selector">
-          {filteredPlayers.slice(0, 24).map((p) => {
-            const isSel = p.track_id === selectedTrackId;
+          {quickPlayers.map((p) => {
+            const isSel = selectedTrackIds.some((id) => String(id) === String(p.track_id));
             const isPink = p.team === 1;
             return (
               <button
                 key={p.track_id}
                 className={`player-chip ${isSel ? 'active' : ''} ${isPink ? 'pink' : ''}`}
-                onClick={() => setSelectedTrackId(p.track_id)}
+                onClick={() => toggleMapTrack(p.track_id)}
               >
                 <b>#{p.track_id}</b> · {p.team === 0 ? 'T0' : p.team === 1 ? 'T1' : '?'} ({fmt(p.observations, 0)})
               </button>
@@ -1084,7 +1116,7 @@ function TabPlayerAnalysis({ analytics, matchData }) {
             <div className="panel-eyebrow">MATCH ROSTER</div>
             <h3>All Tracked Players ({filteredPlayers.length})</h3>
           </div>
-          <span className="count-chip">Click row to inspect</span>
+          <span className="count-chip">Click a row or chip to add/remove it from the map</span>
         </div>
         <div className="table-scroll">
           <table>
@@ -1101,13 +1133,13 @@ function TabPlayerAnalysis({ analytics, matchData }) {
               </tr>
             </thead>
             <tbody>
-              {filteredPlayers.slice(0, visiblePlayerCount).map((p) => (
+              {rosterPlayers.map((p) => (
                 <tr
                   key={p.track_id}
-                  onClick={() => setSelectedTrackId(p.track_id)}
+                  onClick={() => toggleMapTrack(p.track_id)}
                   style={{
                     cursor: 'pointer',
-                    background: p.track_id === selectedTrackId ? 'rgba(87,199,255,0.08)' : 'transparent',
+                    background: selectedTrackIds.some((id) => String(id) === String(p.track_id)) ? 'rgba(87,199,255,0.08)' : 'transparent',
                   }}
                 >
                   <td><b>#{p.track_id}</b></td>
@@ -1125,9 +1157,9 @@ function TabPlayerAnalysis({ analytics, matchData }) {
                   </td>
                   <td>{fmt(p.movement_proxy?.observed_path_length_coordinate_units, 0)} units</td>
                   <td>
-                    <input aria-label={`Add track ${p.track_id} to movement map`} type="checkbox" checked={selectedTrackIds.some((id) => String(id) === String(p.track_id))}
+                    <input aria-label={`${selectedTrackIds.some((id) => String(id) === String(p.track_id)) ? 'Remove' : 'Add'} track ${p.track_id} ${selectedTrackIds.some((id) => String(id) === String(p.track_id)) ? 'from' : 'to'} movement map`} type="checkbox" checked={selectedTrackIds.some((id) => String(id) === String(p.track_id))}
                       onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setSelectedTrackIds((ids) => e.target.checked ? [...ids, p.track_id] : ids.filter((id) => String(id) !== String(p.track_id)))} />
+                      onChange={() => toggleMapTrack(p.track_id)} />
                   </td>
                   <td>
                     <button
@@ -1135,7 +1167,7 @@ function TabPlayerAnalysis({ analytics, matchData }) {
                       style={{ padding: '4px 8px', fontSize: '10px' }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedTrackId(p.track_id);
+                        focusPlayer(p.track_id);
                       }}
                     >
                       <Eye size={12} /> View
@@ -1147,10 +1179,10 @@ function TabPlayerAnalysis({ analytics, matchData }) {
           </table>
         </div>
         <div className="list-pagination">
-          <span>Showing {Math.min(visiblePlayerCount, filteredPlayers.length)} of {filteredPlayers.length} tracked players</span>
+          <span>{isSearchingPlayers ? `Showing all ${filteredPlayers.length} matching players` : `Showing ${Math.min(visiblePlayerCount, filteredPlayers.length)} of ${filteredPlayers.length} tracked players`}</span>
           <div>
-            {visiblePlayerCount > 50 && <button className="button-secondary" onClick={() => setVisiblePlayerCount(50)}>Show less</button>}
-            {visiblePlayerCount < filteredPlayers.length && <button className="button-secondary" onClick={() => setVisiblePlayerCount((n) => n + 50)}>Show 50 more</button>}
+            {!isSearchingPlayers && visiblePlayerCount > 50 && <button className="button-secondary" onClick={() => setVisiblePlayerCount(50)}>Show less</button>}
+            {!isSearchingPlayers && visiblePlayerCount < filteredPlayers.length && <button className="button-secondary" onClick={() => setVisiblePlayerCount((n) => n + 50)}>Show 50 more</button>}
           </div>
         </div>
       </div>
@@ -1745,6 +1777,18 @@ export default function App() {
     setGlobalError('');
   }
 
+  async function removeMatch(item) {
+    const name = item.original_filename || item.job_id;
+    if (!window.confirm(`Delete “${name}” and all of its uploaded video and analysis files from storage? This cannot be undone.`)) return;
+    try {
+      await api(`/api/jobs/${item.job_id}`, { method: 'DELETE' });
+      setRecentJobs((items) => items.filter((match) => match.job_id !== item.job_id));
+      if (jobId === item.job_id) reset();
+    } catch (error) {
+      setGlobalError(error.message || 'Could not delete this match.');
+    }
+  }
+
   useEffect(() => {
     let active = true;
     async function refreshJobs() {
@@ -1830,16 +1874,22 @@ export default function App() {
           <>
             <div className="sidebar-label recent-sidebar-label">RECENT MATCHES</div>
             {recentJobs.slice(0, 6).map((item) => (
-              <button
-                key={item.job_id}
-                className={`side-link recent-side-link ${jobId === item.job_id ? 'side-active' : ''}`}
-                title={item.original_filename || item.job_id}
-                onClick={() => selectJob(item.job_id)}
-              >
-                <FileVideo size={15} />
-                <span>{(item.original_filename || item.job_id).slice(0, 20)}</span>
-                <i className={`recent-dot ${item.status}`} />
-              </button>
+              <div key={item.job_id} className="recent-side-item">
+                <button
+                  className={`side-link recent-side-link ${jobId === item.job_id ? 'side-active' : ''}`}
+                  title={item.original_filename || item.job_id}
+                  onClick={() => selectJob(item.job_id)}
+                >
+                  <FileVideo size={15} />
+                  <span>{(item.original_filename || item.job_id).slice(0, 20)}</span>
+                  <i className={`recent-dot ${item.status}`} />
+                </button>
+                <button className="recent-delete-button" type="button" title={`Delete ${item.original_filename || 'match'} and its stored files`}
+                  aria-label={`Delete ${item.original_filename || 'match'} and its stored files`}
+                  disabled={['queued', 'processing'].includes(item.status)} onClick={() => removeMatch(item)}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
             ))}
           </>
         )}
@@ -1866,6 +1916,7 @@ export default function App() {
           <UploadPanel
             recentJobs={recentJobs}
             onSelectJob={selectJob}
+            onDeleteJob={removeMatch}
             onJobCreated={(id) => {
               selectJob(id);
               setGlobalError('');

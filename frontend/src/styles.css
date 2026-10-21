@@ -231,3 +231,15 @@
 .chat-markdown .md-table tbody tr:hover{background:#192b40}
 .chat-markdown .md-table td strong{color:#83e2bf}
 .chat-markdown .md-rule{border:0;border-top:1px solid #34475f;margin:1em 0}
+
+/* Per-match storage deletion controls */
+.recent-side-item,.recent-analysis-row{display:flex;align-items:center;gap:4px;min-width:0}
+.recent-side-item .recent-side-link{flex:1;min-width:0}
+.recent-analysis-row .recent-analysis{flex:1;min-width:0}
+.recent-delete-button{width:30px;height:30px;flex:0 0 30px;display:grid;place-items:center;border:1px solid transparent;border-radius:8px;background:transparent;color:#7789a2;transition:background .15s,border-color .15s,color .15s}
+.recent-delete-button:not(:disabled):hover{background:#3a202a;border-color:#673446;color:#ff9aaa}
+.recent-delete-button:focus-visible{outline:2px solid #ff8299;outline-offset:1px;color:#ff9aaa}
+.recent-delete-button:disabled{opacity:.3;cursor:not-allowed}
+.recent-analysis-row{border-top:1px solid #223147}
+.recent-analysis-row .recent-analysis{border-top:0}
+.recent-side-item .recent-side-link{margin-right:0}

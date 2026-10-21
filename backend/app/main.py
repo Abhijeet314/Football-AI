@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from .config import JOBS_DIR, MAX_CLIP_SECONDS, GROQ_API_KEY, GROQ_MODEL
-from .jobs import create_job, get_job, job_directory, list_jobs
+from .jobs import create_job, delete_job, get_job, job_directory, list_jobs
 from .device import get_device_info
 from .processor import probe_video, run_processing
 from .chat_service import answer_question
@@ -19,7 +19,7 @@ from .chat_service import answer_question
 app = FastAPI(title="Intelligent Sports Analytics Assistant API", version="1.0.0")
 origins = [v.strip() for v in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if v.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True,
-                   allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["*"])
+                   allow_methods=["GET", "POST", "DELETE", "OPTIONS"], allow_headers=["*"])
 
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 
@@ -104,6 +104,15 @@ def job_status(job_id: str):
         result["artifacts_url"] = f"/api/jobs/{job_id}/artifacts"
         result["diagnostics_url"] = f"/api/jobs/{job_id}/diagnostics"
     return result
+
+@app.delete("/api/jobs/{job_id}")
+def remove_job(job_id: str):
+    result, record = delete_job(job_id)
+    if result == "not_found":
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if result == "active":
+        raise HTTPException(status_code=409, detail="This match is still processing. Remove it after processing finishes.")
+    return {"job_id": record["job_id"], "deleted": True}
 
 @app.get("/api/jobs/{job_id}/analytics")
 def get_analytics(job_id: str):
