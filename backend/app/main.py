@@ -125,6 +125,18 @@ def get_analytics(job_id: str):
         raise HTTPException(status_code=404, detail="Analytics file not found.")
     return json.loads(path.read_text(encoding="utf-8"))
 
+@app.get("/api/jobs/{job_id}/match-data")
+def get_match_data(job_id: str):
+    record = get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if record.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Match data is not ready yet.")
+    path = job_directory(job_id) / "outputs" / "meaningful_match.json"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Match data file not found.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
 @app.get("/api/jobs/{job_id}/diagnostics")
 def get_diagnostics(job_id: str):
     record = get_job(job_id)
