@@ -57,7 +57,7 @@ def run_processing(job_id: str, input_path: str | Path) -> None:
         with _PROCESSING_LOCK:
             stage_started = time.perf_counter()
             update_job(job_id, status="processing", progress=2, stage="loading_models",
-                       message="Loading notebook models and selecting the available GPU/CPU device.", error=None)
+                       message="Loading local ONNX models and selecting the available GPU/CPU device.", error=None)
             from .pipeline import notebook_pipeline as pipe
             pipe.initialize_models()
             phase_timings["model_initialization_seconds"] = round(time.perf_counter() - stage_started, 3)
@@ -198,8 +198,10 @@ def run_processing(job_id: str, input_path: str | Path) -> None:
                                                     "video_output_mode_actual": pipeline_profile.get("video_output_mode", VIDEO_OUTPUT_MODE),
                                                     "annotated_video_rendering_enabled": GENERATE_ANNOTATED_VIDEOS},
                             "browser_video_encoding": original_encoding_info,
-                            "notebook_models": {"player": os.getenv("PLAYER_DETECTION_MODEL_ID", "football-players-detection-3zvbc/11"),
-                                                "pitch": os.getenv("FIELD_DETECTION_MODEL_ID", "football-field-detection-f07vi/14")}},
+                            "local_models": {"player": os.getenv("PLAYER_MODEL_FILE", "player_detection_model.onnx"),
+                                             "pitch": os.getenv("FIELD_MODEL_FILE", "field_detection_model.onnx"),
+                                             "providers": {"player": getattr(pipe.PLAYER_DETECTION_MODEL, "providers", []),
+                                                           "pitch": getattr(pipe.FIELD_DETECTION_MODEL, "providers", [])}}},
                            indent=2), encoding="utf-8")
 
             update_job(job_id, status="completed", progress=100, stage="completed",

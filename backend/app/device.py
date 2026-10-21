@@ -6,7 +6,7 @@ from functools import lru_cache
 
 @lru_cache(maxsize=1)
 def configure_vision_device() -> dict:
-    """Select CUDA when available and configure the Roboflow runtime before import."""
+    """Select CUDA when available and report ONNX Runtime execution providers."""
     requested = os.getenv("VISION_DEVICE", "auto").strip().lower() or "auto"
     torch_available = False
     cuda_version = None
@@ -45,11 +45,6 @@ def configure_vision_device() -> dict:
         effective = "cuda:0" if torch_available else "cpu"
     else:  # auto
         effective = "cuda:0" if torch_available else "cpu"
-
-    # Inference Models reads DEFAULT_DEVICE during model runtime initialization.
-    # We set it before importing `inference` or loading any Roboflow model.
-    os.environ["DEFAULT_DEVICE"] = effective
-    os.environ["INFERENCE_DEVICE"] = effective
 
     ort_providers = None
     ort_error = None

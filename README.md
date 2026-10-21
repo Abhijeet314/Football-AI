@@ -7,7 +7,8 @@ This update prepares the current project for testing a full football half while 
 1. Stop the backend and frontend terminals with `Ctrl+C`.
 2. Back up your project folder. Keep your current `backend/.env` safe; it contains your API keys.
 3. Extract this ZIP. Merge the included `intelligent-sports-analytics` folder over your existing project folder. This ZIP intentionally does not include your personal `.env`, virtual environment, uploaded videos, job history, model caches, or `node_modules`.
-4. Open PowerShell in the `backend` folder and run:
+4. The two ONNX files in `backend/models` are run locally. Roboflow credentials are no longer needed for detection. Install the backend dependencies with `pip install -r requirements.txt` from `backend` (the bundled virtual environment already contains ONNX Runtime).
+5. Open PowerShell in the `backend` folder and run:
 
    ```powershell
    .\.venv\Scripts\Activate.ps1
@@ -15,13 +16,13 @@ This update prepares the current project for testing a full football half while 
    ```
 
    The helper backs up `.env`, preserves API keys and unrelated settings, and applies the recommended full-match profile. Confirm it prints `Full-match profile applied successfully.`
-5. Start the backend from `backend`:
+6. Start the backend from `backend`:
 
    ```powershell
    python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
    ```
 
-6. Start the frontend from `frontend` in a separate terminal:
+7. Start the frontend from `frontend` in a separate terminal:
 
    ```powershell
    npm install
@@ -29,6 +30,15 @@ This update prepares the current project for testing a full football half while 
    ```
 
    Skip `npm install` if dependencies are already installed and working.
+
+## Local GPU inference
+
+- Set `VISION_DEVICE=cuda` in `backend/.env` to require a GPU provider; processing will stop with a clear error if ONNX Runtime cannot use CUDA instead of silently running the detectors on CPU. Use `auto` only when CPU fallback is acceptable.
+- On a supported Windows laptop, stop the backend, then run `backend/scripts/setup_gpu_windows.ps1 -InstallOnnxRuntimeGpu` from PowerShell. It installs CUDA-enabled PyTorch (used by the team classifier) and ONNX Runtime GPU 1.20.2 (CUDA 12.x, used by both detectors), then checks the CUDA provider. Run `python scripts/check_gpu.py` from `backend` and restart the backend. Job logs should show `CUDAExecutionProvider` for both models.
+- Jetson uses the same ONNX models and runtime adapter. Install the ONNX Runtime build compatible with the installed JetPack/CUDA/TensorRT stack, with `TensorrtExecutionProvider` or `CUDAExecutionProvider` available. Jetson packages are platform-specific; use the build matched to that device rather than the Windows setup script. The runtime prefers TensorRT on Linux/Jetson when available, then CUDA, then CPU; Windows uses CUDA directly.
+- `MODELS_DIR` can point to another folder. Optional filename overrides are `PLAYER_MODEL_FILE` and `FIELD_MODEL_FILE`.
+- Detector classes are expected in the saved model's training order: 0 ball, 1 goalkeeper, 2 player, 3 referee. The pitch model must return 32 keypoints ordered to match the bundled soccer pitch configuration.
+- CUDA accelerates the neural models. Video decoding, tracking, crop preparation, and UMAP/K-means analytics still use CPU, so overall GPU utilization will vary with the workload and is not expected to stay at 100%.
 
 ## Processing profile
 

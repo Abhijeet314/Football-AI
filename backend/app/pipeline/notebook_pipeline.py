@@ -1,8 +1,4 @@
-"""Inference/video pipeline adapted from Football_AI_Updated notebook cells 41, 55/65, 56, 66 and 71.
-
-The implementation intentionally retains the notebook's detector model IDs, same-clip
-team-cluster training, ByteTrack usage, pitch-keypoint homography and output video names.
-"""
+"""Local inference/video pipeline for the bundled football ONNX models."""
 from __future__ import annotations
 
 import json
@@ -25,6 +21,7 @@ from sports.annotators.soccer import (
     draw_paths_on_pitch,
 )
 from ..device import configure_vision_device
+from .local_models import load_local_models
 
 CONFIG = SoccerPitchConfiguration()
 PLAYER_DETECTION_MODEL = None
@@ -203,7 +200,7 @@ def _stitch_obvious_short_track_fragments(frame_records: list[dict], processing_
 
 
 def initialize_models() -> None:
-    """Load the exact Roboflow models used in the notebook (once per process)."""
+    """Load bundled ONNX models once per process; no hosted inference API is used."""
     global PLAYER_DETECTION_MODEL, FIELD_DETECTION_MODEL
     if PLAYER_DETECTION_MODEL is not None and FIELD_DETECTION_MODEL is not None:
         return
@@ -211,22 +208,10 @@ def initialize_models() -> None:
     print(f"Vision device selected: {device_info.get('effective_device')} (requested={device_info.get('requested_device')})")
     for warning in device_info.get("warnings", []):
         print(f"GPU warning: {warning}")
-    api_key = os.getenv("ROBOFLOW_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError(
-            "ROBOFLOW_API_KEY is missing. Add it to backend/.env; the notebook's "
-            "player and pitch-keypoint models require it."
-        )
-    # DEFAULT_DEVICE has been configured above before importing the inference runtime.
-    from inference import get_model
-    PLAYER_DETECTION_MODEL = get_model(
-        model_id=os.getenv("PLAYER_DETECTION_MODEL_ID", "football-players-detection-3zvbc/11"),
-        api_key=api_key,
-    )
-    FIELD_DETECTION_MODEL = get_model(
-        model_id=os.getenv("FIELD_DETECTION_MODEL_ID", "football-field-detection-f07vi/14"),
-        api_key=api_key,
-    )
+    models_dir = Path(os.getenv("MODELS_DIR", str(Path(__file__).resolve().parents[2] / "models"))).resolve()
+    PLAYER_DETECTION_MODEL, FIELD_DETECTION_MODEL = load_local_models(models_dir)
+    print(f"Loaded player detector providers: {PLAYER_DETECTION_MODEL.providers}")
+    print(f"Loaded pitch model providers: {FIELD_DETECTION_MODEL.providers}")
 
 
 
@@ -245,8 +230,7 @@ def _prepare_inference_frame(frame: np.ndarray) -> tuple[np.ndarray, float, floa
 def _infer_detections(model, frame: np.ndarray, confidence: float = 0.3) -> sv.Detections:
     """Run one local inference and map returned boxes back to original-frame pixels."""
     infer_frame, sx, sy = _prepare_inference_frame(frame)
-    result = model.infer(infer_frame, confidence=confidence)[0]
-    detections = sv.Detections.from_inference(result)
+    detections = model.detect(infer_frame, confidence=confidence)
     if (sx != 1.0 or sy != 1.0) and len(detections):
         boxes = detections.xyxy.copy()
         boxes[:, [0, 2]] /= sx
@@ -258,7 +242,7 @@ def _infer_detections(model, frame: np.ndarray, confidence: float = 0.3) -> sv.D
 def _infer_field_result(model, frame: np.ndarray, confidence: float = 0.3):
     """Run field-keypoint inference and return point scale factors to source pixels."""
     infer_frame, sx, sy = _prepare_inference_frame(frame)
-    result = model.infer(infer_frame, confidence=confidence)[0]
+    result = model.predict_keypoints(infer_frame, confidence=confidence)
     return result, sx, sy
 
 def resolve_goalkeepers_team_id(players: sv.Detections, goalkeepers: sv.Detections) -> np.ndarray:
@@ -535,6 +519,12 @@ class FastTeamClassifier(TeamClassifier):
                     self.batch_size = batch_size
                     print(f"SigLIP CUDA memory pressure; retrying embedding batch_size={batch_size}")
                     continue
+                if os.getenv("VISION_DEVICE", "auto").strip().lower() in {"cuda", "cuda:0", "gpu"}:
+                    raise RuntimeError(
+                        "SigLIP ran out of CUDA memory at batch_size=1 while VISION_DEVICE=cuda. "
+                        "Close other GPU workloads or use a GPU with more VRAM; strict GPU mode "
+                        "will not move embeddings to CPU."
+                    ) from exc
                 # Keep the job alive if other models have consumed most of the 2 GB VRAM.
                 print("SigLIP still out of CUDA memory at batch_size=1; falling back to CPU for embeddings.")
                 self.features_model.to("cpu")
@@ -2245,8 +2235,7 @@ def extract_match_json(
         timestamp = frame_index / original_fps
 
         # 1. Detect entities on sampled frames only; tracker cadence is the sampled FPS.
-        result = PLAYER_DETECTION_MODEL.infer(frame, confidence=0.3)[0]
-        detections = sv.Detections.from_inference(result)
+        detections = _infer_detections(PLAYER_DETECTION_MODEL, frame, confidence=0.3)
         if detections.class_id is None:
             continue
 
@@ -2321,7 +2310,7 @@ def extract_match_json(
         candidate_transformer = None
         if transformer is None or len(frames_data) % field_detection_interval == 0:
             try:
-                field_result = FIELD_DETECTION_MODEL.infer(frame, confidence=0.3)[0]
+                field_result = FIELD_DETECTION_MODEL.predict_keypoints(frame, confidence=0.3)
                 predictions = getattr(field_result, "predictions", None)
                 if predictions is not None and len(predictions) > 0:
                     prediction = predictions[0]

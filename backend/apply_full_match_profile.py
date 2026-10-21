@@ -48,14 +48,14 @@ PROFILE = {
     "POSSESSION_MIN_BALL_COVERAGE": "75",
     "POSSESSION_MIN_ASSIGNED_COVERAGE": "60",
     "GENERATE_ANNOTATED_VIDEOS": "false",
-    "VISION_DEVICE": "auto",
+    "VISION_DEVICE": "cuda",
 }
 
 
 def main() -> int:
     if not ENV_PATH.is_file():
         print(f"No .env found at {ENV_PATH}")
-        print("Copy .env.example to .env, add your Roboflow key, then run this script again.")
+        print("Create backend/.env with your optional GROQ_API_KEY, then run this script again.")
         return 2
 
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
