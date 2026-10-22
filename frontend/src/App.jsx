@@ -125,22 +125,45 @@ function PitchBackground({ width = 720, height = 420, padding = 20, children }) 
 }
 
 // Interactive Pitch Replay component
-function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTimestamp, onTimestampChange }) {
+function closestPointAtTime(points, time, tolerance) {
+  if (!points?.length) return null;
+  let low = 0;
+  let high = points.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (Number(points[mid].timestamp) < time) low = mid + 1;
+    else high = mid - 1;
+  }
+  const before = points[high];
+  const after = points[low];
+  const beforeDiff = before ? Math.abs(Number(before.timestamp) - time) : Infinity;
+  const afterDiff = after ? Math.abs(Number(after.timestamp) - time) : Infinity;
+  const closest = beforeDiff <= afterDiff ? before : after;
+  return closest && Math.min(beforeDiff, afterDiff) <= tolerance ? closest : null;
+}
+
+function PitchReplay({ matchData, ballTrajectory = [], duration = 30, seekTimestamp = 0 }) {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [time, setTime] = useState(currentTimestamp || 0);
+  const [time, setTime] = useState(0);
   const animRef = useRef(null);
   const lastTimeRef = useRef(null);
+  const playheadRef = useRef(0);
+  const accumulatedRef = useRef(0);
+  const maxDuration = Math.max(0.1, Number(duration) || 30);
 
   useEffect(() => {
-    if (currentTimestamp != null) {
-      setTime(currentTimestamp);
-    }
-  }, [currentTimestamp]);
+    const next = Math.max(0, Math.min(maxDuration, Number(seekTimestamp) || 0));
+    playheadRef.current = next;
+    accumulatedRef.current = 0;
+    setTime(next);
+    setIsPlaying(false);
+  }, [seekTimestamp, maxDuration]);
 
   useEffect(() => {
     if (!isPlaying) {
       if (animRef.current) cancelAnimationFrame(animRef.current);
       lastTimeRef.current = null;
+      accumulatedRef.current = 0;
       return;
     }
 
@@ -148,17 +171,17 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
       if (lastTimeRef.current == null) lastTimeRef.current = now;
       const delta = (now - lastTimeRef.current) / 1000;
       lastTimeRef.current = now;
-
-      setTime((prev) => {
-        const next = prev + delta;
-        if (next >= duration) {
+      accumulatedRef.current += delta;
+      if (accumulatedRef.current >= 0.1 || playheadRef.current + accumulatedRef.current >= maxDuration) {
+        const next = Math.min(maxDuration, playheadRef.current + accumulatedRef.current);
+        playheadRef.current = next;
+        accumulatedRef.current = 0;
+        setTime(next);
+        if (next >= maxDuration) {
           setIsPlaying(false);
-          return duration;
+          return;
         }
-        onTimestampChange?.(next);
-        return next;
-      });
-
+      }
       animRef.current = requestAnimationFrame(step);
     };
 
@@ -166,7 +189,7 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
     return () => {
       if (animRef.current) cancelAnimationFrame(animRef.current);
     };
-  }, [isPlaying, duration, onTimestampChange]);
+  }, [isPlaying, maxDuration]);
 
   // Find players visible closest to `time` (within window)
   const visiblePlayers = useMemo(() => {
@@ -175,16 +198,7 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
     const result = [];
 
     for (const player of matchData.players) {
-      if (!player.trajectory?.length) continue;
-      let closestPt = null;
-      let minDiff = Infinity;
-      for (const pt of player.trajectory) {
-        const diff = Math.abs(pt.timestamp - time);
-        if (diff < minDiff && diff <= windowSec) {
-          minDiff = diff;
-          closestPt = pt;
-        }
-      }
+      const closestPt = closestPointAtTime(player.trajectory, time, windowSec);
       if (closestPt) {
         result.push({
           trackId: player.track_id,
@@ -199,17 +213,7 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
 
   // Find ball position at `time`
   const ballPos = useMemo(() => {
-    if (!ballTrajectory?.length) return null;
-    let closest = null;
-    let minDiff = Infinity;
-    for (const pt of ballTrajectory) {
-      const diff = Math.abs(pt.timestamp - time);
-      if (diff < minDiff && diff <= 0.35) {
-        minDiff = diff;
-        closest = pt;
-      }
-    }
-    return closest;
+    return closestPointAtTime(ballTrajectory, time, 0.35);
   }, [ballTrajectory, time]);
 
   const pitchW = 740;
@@ -250,8 +254,11 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
         <button
           type="button"
           onClick={() => {
-            if (time >= duration) setTime(0);
-            setIsPlaying(!isPlaying);
+            if (time >= maxDuration) {
+              playheadRef.current = 0;
+              setTime(0);
+            }
+            setIsPlaying((playing) => !playing);
           }}
           title={isPlaying ? 'Pause' : 'Play'}
         >
@@ -260,9 +267,10 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
         <button
           type="button"
           onClick={() => {
+            playheadRef.current = 0;
+            accumulatedRef.current = 0;
             setTime(0);
             setIsPlaying(false);
-            onTimestampChange?.(0);
           }}
           title="Restart"
         >
@@ -271,16 +279,17 @@ function PitchReplay({ matchData, ballTrajectory = [], duration = 30, currentTim
         <input
           type="range"
           min="0"
-          max={duration || 30}
+          max={maxDuration}
           step="0.05"
           value={time}
           onChange={(e) => {
             const val = parseFloat(e.target.value);
+            playheadRef.current = val;
+            accumulatedRef.current = 0;
             setTime(val);
-            onTimestampChange?.(val);
           }}
         />
-        <span>{time.toFixed(1)}s / {duration.toFixed(1)}s</span>
+        <span>{time.toFixed(1)}s / {maxDuration.toFixed(1)}s</span>
       </div>
 
       <div className="replay-legend">
@@ -297,6 +306,8 @@ function CentroidPitchReplay({ matchData, fallbackTimeline = [], duration = 30 }
   const [playing, setPlaying] = useState(false);
   const frameRef = useRef(null);
   const previousRef = useRef(null);
+  const accumulatedRef = useRef(0);
+  const playheadRef = useRef(0);
   const timeline = useMemo(() => {
     const byTime = new Map();
     for (const player of matchData?.players || []) {
@@ -344,13 +355,20 @@ function CentroidPitchReplay({ matchData, fallbackTimeline = [], duration = 30 }
       if (previousRef.current == null) previousRef.current = now;
       const elapsed = (now - previousRef.current) / 1000;
       previousRef.current = now;
-      setTime((value) => Math.min(duration, value + elapsed));
+      accumulatedRef.current += elapsed;
+      if (accumulatedRef.current >= 0.1 || playheadRef.current + accumulatedRef.current >= duration) {
+        const next = Math.min(duration, playheadRef.current + accumulatedRef.current);
+        accumulatedRef.current = 0;
+        playheadRef.current = next;
+        setTime(next);
+      }
       frameRef.current = requestAnimationFrame(step);
     };
     frameRef.current = requestAnimationFrame(step);
     return () => {
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
       previousRef.current = null;
+      accumulatedRef.current = 0;
     };
   }, [playing, duration]);
   useEffect(() => {
@@ -378,9 +396,9 @@ function CentroidPitchReplay({ matchData, fallbackTimeline = [], duration = 30 }
             </PitchBackground>
           </div>
           <div className="replay-controls">
-            <button type="button" onClick={() => { if (time >= duration) setTime(0); setPlaying((v) => !v); }} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
-            <button type="button" onClick={() => { setPlaying(false); setTime(0); }} title="Restart"><RotateCcw size={14} /></button>
-            <input type="range" min="0" max={duration || 1} step="0.1" value={Math.min(time, duration)} onChange={(e) => { setPlaying(false); setTime(Number(e.target.value)); }} />
+            <button type="button" onClick={() => { if (time >= duration) { playheadRef.current = 0; setTime(0); } setPlaying((v) => !v); }} title={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={15} /> : <Play size={15} />}</button>
+            <button type="button" onClick={() => { setPlaying(false); playheadRef.current = 0; setTime(0); }} title="Restart"><RotateCcw size={14} /></button>
+            <input type="range" min="0" max={duration || 1} step="0.1" value={Math.min(time, duration)} onChange={(e) => { const next = Number(e.target.value); setPlaying(false); playheadRef.current = next; accumulatedRef.current = 0; setTime(next); }} />
             <span>{fmt(time, 1)}s / {fmt(duration, 1)}s</span>
           </div>
           <div className="replay-legend"><span><i style={{ background: TEAM_COLORS[0] }} /> Team 0 centroid</span><span><i style={{ background: TEAM_COLORS[1] }} /> Team 1 centroid</span><span>Sample: {current ? `${fmt(current.timestamp, 2)}s` : '—'}</span></div>
@@ -752,22 +770,27 @@ function ChatPanel({ jobId }) {
 // ════════════════════════════════════════════════════════════════════════
 // TAB 1: MATCH OVERVIEW
 // ════════════════════════════════════════════════════════════════════════
-function TabOverview({ analytics, matchData, onSelectMoment }) {
-  const [replayTime, setReplayTime] = useState(0);
+function TabOverview({ analytics, matchData, seekTimestamp }) {
   const overview = analytics.overview || {};
   const advanced = analytics.advanced || {};
   const possession = advanced.possession || {};
   const spatial = advanced.spatial_control_proxy || {};
   const duration = overview.duration_seconds || 30;
 
-  const possessionAvailable = possession.status === 'experimental_estimate'
-    && possession.team_0_possession_pct_of_assigned_time != null
-    && possession.team_1_possession_pct_of_assigned_time != null;
-  const t0Pct = possession.team_0_possession_pct_of_assigned_time;
-  const t1Pct = possession.team_1_possession_pct_of_assigned_time;
   const accountedSeconds = Number(possession.sampled_clip_seconds_accounted) || 0;
-  const t0BarPct = accountedSeconds ? (Number(possession.team_0_controlled_seconds_estimate || 0) / accountedSeconds) * 100 : 0;
-  const t1BarPct = accountedSeconds ? (Number(possession.team_1_controlled_seconds_estimate || 0) / accountedSeconds) * 100 : 0;
+  const team0ControlSeconds = Number(possession.team_0_controlled_seconds_estimate) || 0;
+  const team1ControlSeconds = Number(possession.team_1_controlled_seconds_estimate) || 0;
+  const assignedControlSeconds = team0ControlSeconds + team1ControlSeconds;
+  // Show the split among observed/assigned control even when full-clip coverage
+  // is low. The card labels this denominator explicitly; the bar below shows
+  // how much of the sampled clip remains unassigned.
+  const t0Pct = assignedControlSeconds ? (team0ControlSeconds / assignedControlSeconds) * 100 : null;
+  const t1Pct = assignedControlSeconds ? (team1ControlSeconds / assignedControlSeconds) * 100 : null;
+  const possessionSupported = possession.status === 'experimental_estimate';
+  const assignedCoveragePct = possession.assigned_control_coverage_pct
+    ?? (accountedSeconds ? (assignedControlSeconds / accountedSeconds) * 100 : null);
+  const t0BarPct = accountedSeconds ? (team0ControlSeconds / accountedSeconds) * 100 : 0;
+  const t1BarPct = accountedSeconds ? (team1ControlSeconds / accountedSeconds) * 100 : 0;
   const unassignedPct = Math.max(0, 100 - t0BarPct - t1BarPct);
 
   const shapeTimeline = advanced.team_shape_timeline || [];
@@ -783,9 +806,11 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
       {/* KPI Cards */}
       <div className="metrics-grid">
         <MetricCard
-          label="Possession Breakdown"
-          value={possessionAvailable ? `${fmt(t0Pct, 0)}% : ${fmt(t1Pct, 0)}%` : 'Insufficient data'}
-          detail={`T0 ${fmt(possession.team_0_controlled_seconds_estimate)}s | T1 ${fmt(possession.team_1_controlled_seconds_estimate)}s`}
+          label="Estimated Possession (assigned time)"
+          value={assignedControlSeconds > 0 ? `${fmt(t0Pct, 0)}% : ${fmt(t1Pct, 0)}%` : 'No assigned samples'}
+          detail={assignedControlSeconds > 0
+            ? `T0 ${fmt(team0ControlSeconds)}s | T1 ${fmt(team1ControlSeconds)}s · ${fmt(assignedCoveragePct, 1)}% of clip assigned${possessionSupported ? '' : ' · low coverage'} `
+            : 'No player control samples were assigned'}
           icon={Activity}
           accent="cyan"
         />
@@ -815,8 +840,12 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
       {/* Possession Split Bar */}
       <div className="panel" style={{ padding: '16px 20px', marginBottom: '17px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div className="panel-eyebrow" style={{ margin: 0 }}>ESTIMATED POSSESSION SPLIT</div>
-          <span style={{ fontSize: '11px', color: '#889bb4' }}>{possessionAvailable ? 'Estimated share of assigned control time' : 'Low ball or player coverage; possession percentage withheld'}</span>
+          <div className="panel-eyebrow" style={{ margin: 0 }}>ESTIMATED CONTROL TIME ACROSS SAMPLED CLIP</div>
+          <span style={{ fontSize: '11px', color: '#889bb4' }}>
+            {unassignedPct > 0.5
+              ? `${fmt(unassignedPct, 1)}% unassigned · card split is among assigned samples`
+              : 'Team percentages are estimated from ball-to-player proximity'}
+          </span>
         </div>
         <div className="possession-split">
           <div className="possession-split-seg t0" style={{ width: `${t0BarPct}%` }}>
@@ -839,7 +868,7 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
       </div>
 
       {/* Main Pitch Replay with Scrubber */}
-      <div className="panel">
+      <div className="panel" id="pitch-replay-panel">
         <div className="panel-head">
           <div>
             <div className="panel-eyebrow">SPATIAL REPLAY & TRACKING</div>
@@ -851,8 +880,7 @@ function TabOverview({ analytics, matchData, onSelectMoment }) {
           matchData={matchData}
           ballTrajectory={analytics.ball_analytics?.trajectory || []}
           duration={duration}
-          currentTimestamp={replayTime}
-          onTimestampChange={setReplayTime}
+          seekTimestamp={seekTimestamp}
         />
       </div>
 
@@ -1606,13 +1634,23 @@ function Dashboard({ jobId, analytics, status, diagnostics, matchData }) {
   const [activeTab, setActiveTab] = useState('overview');
   const [targetTimestamp, setTargetTimestamp] = useState(0);
   const [diagOpen, setDiagOpen] = useState(false);
+  const shouldScrollToReplay = useRef(false);
   const overview = analytics.overview || {};
 
   function handleSelectMoment(ts) {
     setTargetTimestamp(ts);
+    shouldScrollToReplay.current = true;
     setActiveTab('overview');
-    window.scrollTo({ top: 320, behavior: 'smooth' });
   }
+
+  useEffect(() => {
+    if (activeTab !== 'overview' || !shouldScrollToReplay.current) return;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById('pitch-replay-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      shouldScrollToReplay.current = false;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeTab, targetTimestamp]);
 
   return (
     <div className="dashboard-view">
@@ -1674,7 +1712,7 @@ function Dashboard({ jobId, analytics, status, diagnostics, matchData }) {
         <TabOverview
           analytics={analytics}
           matchData={matchData}
-          onSelectMoment={handleSelectMoment}
+          seekTimestamp={targetTimestamp}
         />
       )}
 

@@ -2,6 +2,8 @@
 
 This update prepares the current project for testing a full football half while retaining the JSON-only pipeline, dashboard, analytics, and Groq chat integration.
 
+> **Tactical Features & Coaching Guide**: For a breakdown of all tactical analysis features, pitch visualizations, metrics, and examples, refer to [README_MATCH_ANALYSIS.md](README_MATCH_ANALYSIS.md).
+
 ## Apply to your existing Windows project
 
 1. Stop the backend and frontend terminals with `Ctrl+C`.
