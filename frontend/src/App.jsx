@@ -472,6 +472,108 @@ function TerritorialGrid({ occupancy }) {
   );
 }
 
+// 12x7 Spatial Density Heatmaps
+function TeamSpatialHeatmaps({ teams = {}, framesProcessed = 0 }) {
+  const h0 = teams?.team_0?.heatmap?.counts;
+  const h1 = teams?.team_1?.heatmap?.counts;
+  if (!Array.isArray(h0) || !Array.isArray(h1) || !h0.length || !h1.length) {
+    return <div className="empty-state">Spatial density heatmap data is unavailable for this match.</div>;
+  }
+
+  const allVals = [...h0.flat(), ...h1.flat()].map((v) => Number(v) || 0);
+  const vmax = Math.max(1, ...allVals);
+  const rows = h0.length;
+  const cols = h0[0]?.length || 12;
+  const w = 720;
+  const h = 420;
+  const cw = w / cols;
+  const ch = h / rows;
+
+  const cellColor = (val, teamId) => {
+    const t = Math.pow(Math.max(0, val) / vmax, 0.72);
+    const bg = [13, 38, 30];
+    const target = teamId === 0 ? [56, 189, 248] : [244, 114, 182];
+    const rgb = bg.map((b, i) => Math.round(b + t * (target[i] - b)));
+    return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+  };
+
+  return (
+    <div>
+      <div className="territorial-wrapper">
+        {[0, 1].map((teamId) => {
+          const teamObj = teams[`team_${teamId}`] || {};
+          const mat = teamId === 0 ? h0 : h1;
+          const totalObs = teamObj.player_observations ?? mat.flat().reduce((a, b) => a + (Number(b) || 0), 0);
+          return (
+            <div key={teamId} className="territorial-grid">
+              <div className="tg-title">
+                <i style={{ width: 8, height: 8, borderRadius: '50%', background: TEAM_COLORS[teamId], display: 'inline-block' }} />
+                <span>Team {teamId} ({teamId === 0 ? 'Cyan' : 'Pink'}) — {fmt(totalObs, 0)} Observations</span>
+              </div>
+              <div style={{ padding: '10px' }}>
+                <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block', borderRadius: 8, overflow: 'hidden' }}>
+                  {/* Heatmap cells */}
+                  {mat.map((row, r) =>
+                    row.map((rawVal, c) => {
+                      const val = Number(rawVal) || 0;
+                      return (
+                        <rect
+                          key={`cell-${r}-${c}`}
+                          x={c * cw}
+                          y={r * ch}
+                          width={cw}
+                          height={ch}
+                          fill={cellColor(val, teamId)}
+                          stroke="#2e5a48"
+                          strokeWidth="0.75"
+                        >
+                          <title>{`Team ${teamId} · Zone (${r + 1}, ${c + 1}): ${val.toLocaleString()} observations`}</title>
+                        </rect>
+                      );
+                    })
+                  )}
+                  {/* Pitch lines overlay (drawn under numbers so counts remain crisp) */}
+                  <g fill="none" stroke="rgba(226, 232, 240, 0.72)" strokeWidth="1.8" pointerEvents="none">
+                    <rect x="1" y="1" width={w - 2} height={h - 2} />
+                    <line x1={w / 2} y1="1" x2={w / 2} y2={h - 1} />
+                    <circle cx={w / 2} cy={h / 2} r={h * 0.18} />
+                    <rect x="1" y={h * 0.23} width={w * 0.15} height={h * 0.54} />
+                    <rect x={w - w * 0.15 - 1} y={h * 0.23} width={w * 0.15} height={h * 0.54} />
+                  </g>
+                  {/* Cell observation counts */}
+                  {mat.map((row, r) =>
+                    row.map((rawVal, c) => {
+                      const val = Number(rawVal) || 0;
+                      const darkText = val >= vmax * 0.55;
+                      return (
+                        <text
+                          key={`txt-${r}-${c}`}
+                          x={c * cw + cw / 2}
+                          y={r * ch + ch / 2 + 4}
+                          textAnchor="middle"
+                          fontSize="11.5"
+                          fontWeight="700"
+                          fill={darkText ? '#0f172a' : '#f8fafc'}
+                          pointerEvents="none"
+                        >
+                          {val}
+                        </text>
+                      );
+                    })
+                  )}
+                </svg>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="chart-footnote" style={{ marginTop: '10px' }}>
+        Observed player positions across {fmt(framesProcessed, 0)} sampled frames (Peak cell density = {fmt(vmax, 0)} observations). Coordinates reflect uncalibrated 12,000 × 7,000 pitch units.
+      </p>
+    </div>
+  );
+}
+
 // Single Player Trajectory & Heatmap Pitch
 function SinglePlayerPitch({ player, players = [], pitchW = 720, pitchH = 410, padding = 20 }) {
   const trajectories = players.length ? players.filter((p) => p?.trajectory?.length) : (player?.trajectory?.length ? [player] : []);
@@ -1251,6 +1353,21 @@ function TabTacticalAnalysis({ analytics }) {
           <Pill tone="green">Spatial Distribution</Pill>
         </div>
         <TerritorialGrid occupancy={zoneOccupancy} />
+      </div>
+
+      {/* 12x7 Spatial Density Heatmaps */}
+      <div className="panel">
+        <div className="panel-head">
+          <div>
+            <div className="panel-eyebrow">SPATIAL DENSITY HEATMAPS (12×7 PITCH GRID)</div>
+            <h3><Flame size={18} /> Team Spatial Density Heatmaps</h3>
+          </div>
+          <Pill tone="cyan">7×12 Observation Grid</Pill>
+        </div>
+        <TeamSpatialHeatmaps
+          teams={analytics.teams || {}}
+          framesProcessed={analytics.overview?.frames_processed || 0}
+        />
       </div>
 
       {/* Team Compactness & Width Timeline */}
