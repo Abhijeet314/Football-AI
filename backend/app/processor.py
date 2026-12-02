@@ -72,7 +72,8 @@ def run_processing(job_id: str, input_path: str | Path) -> None:
                 effective_sample_fps = SAMPLE_FPS
                 effective_field_interval = FIELD_DETECTION_INTERVAL
                 processing_profile = "short_clip"
-            effective_stride = max(1, int(round(float(video_info["fps"]) / effective_sample_fps)))
+            effective_sample_fps = max(10.0, float(effective_sample_fps))
+            effective_stride = max(1, int(float(video_info["fps"]) // effective_sample_fps))
             effective_actual_fps = float(video_info["fps"]) / effective_stride
             expected_samples = (int(video_info["frames"]) + effective_stride - 1) // effective_stride
             progress(5, "validating_video",

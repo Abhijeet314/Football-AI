@@ -7,10 +7,10 @@ from functools import lru_cache
 
 @lru_cache(maxsize=1)
 def _prewarm_umap_before_cuda() -> None:
-    """Compile UMAP's Numba JIT kernels before CUDA maps >4GB memory on Jetson AGX Orin (aarch64)."""
+    """Only pre-warm UMAP if explicitly requested via TEAM_REDUCER=umap on aarch64."""
     if platform.machine().lower() not in {"aarch64", "arm64"}:
         return
-    if os.getenv("SKIP_UMAP_PREWARM", "false").strip().lower() in {"1", "true", "yes", "on"}:
+    if os.getenv("TEAM_REDUCER", "auto").strip().lower() != "umap":
         return
     try:
         import numpy as np
@@ -18,7 +18,7 @@ def _prewarm_umap_before_cuda() -> None:
 
         rng = np.random.default_rng(0)
         for dtype in (np.float32, np.float64):
-            reducer = umap.UMAP(n_components=3, n_neighbors=10, random_state=0)
+            reducer = umap.UMAP(n_components=3, n_neighbors=10)
             reducer.fit_transform(rng.standard_normal((32, 16)).astype(dtype))
             reducer.transform(rng.standard_normal((8, 16)).astype(dtype))
     except Exception as exc:

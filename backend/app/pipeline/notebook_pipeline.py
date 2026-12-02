@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections import Counter, defaultdict, deque
 from pathlib import Path
@@ -363,6 +364,13 @@ class FastTeamClassifier(TeamClassifier):
             fallback_kwargs.pop("batch_size", None)
             super().__init__(*args, **fallback_kwargs)
         self.batch_size = max(1, int(getattr(self, "batch_size", requested_batch_size)))
+        reducer_mode = os.getenv("TEAM_REDUCER", "auto").strip().lower()
+        is_arm64 = __import__("platform").machine().lower() in {"aarch64", "arm64"}
+        if reducer_mode == "pca" or (reducer_mode == "auto" and is_arm64):
+            from sklearn.decomposition import PCA
+
+            # Avoids Numba/llvmlite AArch64 relocation crashes on Jetson 64GB and eliminates multi-second per-batch transform stalls.
+            self.reducer = PCA(n_components=3, random_state=42)
         self.features_model.eval()
         self.features_model.requires_grad_(False)
         self._jersey_color_centroids = None
@@ -551,8 +559,10 @@ class FastTeamClassifier(TeamClassifier):
         return result
 
     def fit(self, crops):
-        # Matches Roboflow sports TeamClassifier.fit(), but reports UMAP/KMeans timing.
+        # Matches Roboflow sports TeamClassifier.fit(), but reports reducer/KMeans timing.
         data = self.extract_features(crops)
+        if type(self.reducer).__name__ == "PCA":
+            self.reducer.n_components = max(1, min(3, len(data), data.shape[1] if data.ndim == 2 else 1))
         start = time.perf_counter()
         projections = self.reducer.fit_transform(data)
         self.last_reducer_fit_seconds = time.perf_counter() - start
@@ -591,8 +601,8 @@ def fit_team_classifier(source_video_path: str, progress_callback=None, training
     target_sample_frames = max(8, int(os.getenv("TEAM_TRAINING_SAMPLE_FRAMES", "16")))
     max_total_crops = max(64, int(os.getenv("TEAM_TRAINING_MAX_CROPS", "120")))
     max_crops_per_frame = max(4, int(os.getenv("TEAM_TRAINING_MAX_CROPS_PER_FRAME", "16")))
-    analysis_fps = max(0.5, float(sample_fps if sample_fps is not None else os.getenv("SAMPLE_FPS", "8")))
-    analysis_stride = max(1, int(round(source_fps / analysis_fps)))
+    analysis_fps = max(10.0, float(sample_fps if sample_fps is not None else os.getenv("SAMPLE_FPS", "10")))
+    analysis_stride = max(1, int(math.floor(source_fps / analysis_fps)))
     nominal_stride = max(int(training_stride), int(math.ceil(total_frames / target_sample_frames)))
     # Align the crop pass with sampled-analysis frame indices so inference results can be reused.
     effective_stride = max(analysis_stride, int(math.ceil(nominal_stride / analysis_stride)) * analysis_stride)
@@ -934,7 +944,8 @@ def generate_sports_annotation_videos(
     if field_detection_interval < 1:
         raise ValueError("field_detection_interval must be at least 1.")
 
-    processing_stride = max(1, int(round(source_fps / float(sample_fps))))
+    target_sample_fps = max(10.0, float(sample_fps))
+    processing_stride = max(1, int(math.floor(source_fps / target_sample_fps)))
     fps = source_fps / processing_stride  # output FPS preserves clip duration
     sampled_total_frames = (total_frames + processing_stride - 1) // processing_stride
     actual_duration_seconds = total_frames / source_fps
@@ -2063,7 +2074,7 @@ def extract_match_json(
     if original_fps <= 0 or total_frames <= 0:
         raise ValueError("The video has invalid FPS or no frames.")
 
-    frame_step = max(1, int(round(original_fps / float(sample_fps))))
+    frame_step = max(1, int(math.floor(original_fps / max(10.0, float(sample_fps)))))
     actual_sample_fps = original_fps / frame_step
     expected_sampled_frames = len(range(0, total_frames, frame_step))
 
