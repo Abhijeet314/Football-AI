@@ -53,7 +53,9 @@ class LocalYoloOnnx:
             if use_tensorrt and "TensorrtExecutionProvider" in available:
                 providers.append("TensorrtExecutionProvider")
             if "CUDAExecutionProvider" in available:
-                providers.append("CUDAExecutionProvider")
+                # HEURISTIC avoids multi-minute cuDNN exhaustive search on Jetson GPUs.
+                algo_search = os.getenv("ORT_CUDNN_CONV_ALGO_SEARCH", "HEURISTIC").strip().upper()
+                providers.append(("CUDAExecutionProvider", {"cudnn_conv_algo_search": algo_search}))
             if requested in {"cuda", "cuda:0", "gpu"} and not providers:
                 raise RuntimeError("CUDA/TensorRT requested, but ONNX Runtime has no GPU execution provider.")
         providers.append("CPUExecutionProvider")

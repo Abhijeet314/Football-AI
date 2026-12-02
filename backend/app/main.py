@@ -5,7 +5,11 @@ import os
 import shutil
 import uuid
 from pathlib import Path
-from typing import Annotated
+from typing import List
+try:
+    from typing import Annotated
+except ImportError:
+    from typing_extensions import Annotated
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -29,7 +33,7 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
-    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
+    history: List[ChatMessage] = Field(default_factory=list, max_length=12)
 
 @app.get("/api/health")
 def health():
@@ -192,8 +196,13 @@ def download_job_file(job_id: str, filename: str):
     if filename not in allowed:
         raise HTTPException(status_code=404, detail="File not found.")
     candidates = [job_dir / filename, job_dir / "outputs" / filename, job_dir / "outputs" / "videos" / filename]
+    resolved_job_dir = job_dir.resolve()
     for path in candidates:
-        if path.is_file() and path.resolve().is_relative_to(job_dir.resolve()):
+        if path.is_file():
+            try:
+                path.resolve().relative_to(resolved_job_dir)
+            except ValueError:
+                continue
             is_video = path.suffix.lower() in {".mp4", ".m4v", ".mov", ".webm", ".avi", ".mkv"}
             media_type = mimetypes.guess_type(path.name)[0] or ("video/mp4" if is_video else "application/json")
             return FileResponse(path, media_type=media_type, filename=path.name,
