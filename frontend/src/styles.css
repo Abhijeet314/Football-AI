@@ -151,6 +151,10 @@
 .moment-badge.positive{background:rgba(130,226,183,.12);color:var(--green);border:1px solid rgba(130,226,183,.2)}
 .moment-time{display:flex;align-items:center;gap:5px;color:var(--amber);font-size:10px;font-weight:600}
 .moment-desc{color:#8fa3bb;font-size:11px;line-height:1.6;margin:0}
+.moment-open-option{margin-top:9px;padding:8px 11px;border-radius:8px;border:1px solid rgba(52,211,153,.28);background:rgba(16,185,129,.08);color:#a7f3d0;font-size:10px;line-height:1.5}
+.moment-open-option b{color:#6ee7b7}
+.moment-suggestion{margin-top:6px;color:#93c5fd;font-size:10px;line-height:1.5}
+.moment-suggestion b{color:#bae6fd}
 .moment-metrics{display:flex;gap:12px;margin-top:10px;flex-wrap:wrap}
 .moment-metric{background:#0b1421;border:1px solid #1f2c40;border-radius:7px;padding:6px 10px;font-size:9px;color:#8796ae}
 .moment-metric b{color:#d3deea;margin-left:4px}

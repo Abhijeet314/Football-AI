@@ -19,6 +19,7 @@ from .jobs import create_job, delete_job, get_job, job_directory, list_jobs
 from .device import get_device_info
 from .processor import probe_video, run_processing
 from .chat_service import answer_question
+from .report_generator import generate_match_report, get_or_build_key_moments
 
 app = FastAPI(title="Intelligent Sports Analytics Assistant API", version="1.0.0")
 origins = [v.strip() for v in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if v.strip()]
@@ -180,8 +181,38 @@ def list_artifacts(job_id: str):
         {"key": "meaningful_json", "title": "Meaningful match data", "filename": "meaningful_match.json"},
         {"key": "analytics_json", "title": "Dashboard analytics", "filename": "analytics.json"},
         {"key": "diagnostics", "title": "Pipeline diagnostics", "filename": "pipeline_diagnostics.json"},
+        {"key": "key_moments_json", "title": "Enriched key moments", "filename": "key_moments_report.json"},
+        {"key": "match_report_docx", "title": "Full match tactical report (DOCX)", "filename": "match_report.docx"},
     ]
     return {"files": [{**f, "url": f"/api/jobs/{job_id}/files/{f['filename']}"} for f in files]}
+
+@app.get("/api/jobs/{job_id}/key-moments")
+def get_key_moments(job_id: str, refresh: bool = False):
+    record = get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if record.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Key moments are not ready yet.")
+    try:
+        return get_or_build_key_moments(job_id, refresh=refresh)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+@app.post("/api/jobs/{job_id}/report")
+def build_match_report(job_id: str, refresh: bool = False, use_llm: bool = True):
+    record = get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if record.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Wait until processing is complete before generating a report.")
+    try:
+        return generate_match_report(job_id, refresh=refresh, use_llm=use_llm)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Report generation failed: {type(exc).__name__}: {exc}") from exc
 
 @app.get("/api/jobs/{job_id}/files/{filename}")
 def download_job_file(job_id: str, filename: str):
@@ -189,7 +220,15 @@ def download_job_file(job_id: str, filename: str):
     if record is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     job_dir = job_directory(job_id)
-    allowed = {record.get("stored_filename"), "raw_match.json", "meaningful_match.json", "analytics.json", "pipeline_diagnostics.json"}
+    allowed = {
+        record.get("stored_filename"),
+        "raw_match.json",
+        "meaningful_match.json",
+        "analytics.json",
+        "pipeline_diagnostics.json",
+        "key_moments_report.json",
+        "match_report.docx",
+    }
     manifest_path = job_dir / "outputs" / "video_manifest.json"
     if manifest_path.is_file():
         allowed.update(v["filename"] for v in json.loads(manifest_path.read_text(encoding="utf-8")))
@@ -204,7 +243,10 @@ def download_job_file(job_id: str, filename: str):
             except ValueError:
                 continue
             is_video = path.suffix.lower() in {".mp4", ".m4v", ".mov", ".webm", ".avi", ".mkv"}
-            media_type = mimetypes.guess_type(path.name)[0] or ("video/mp4" if is_video else "application/json")
+            if path.suffix.lower() == ".docx":
+                media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            else:
+                media_type = mimetypes.guess_type(path.name)[0] or ("video/mp4" if is_video else "application/json")
             return FileResponse(path, media_type=media_type, filename=path.name,
                                 content_disposition_type="inline" if is_video else "attachment")
     raise HTTPException(status_code=404, detail="File not found.")

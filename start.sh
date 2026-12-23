@@ -4,22 +4,402 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
-VENV_PYTHON="$BACKEND_DIR/.venv/bin/python"
+MODELS_DIR="$BACKEND_DIR/models"
+VENV_DIR="$BACKEND_DIR/.venv"
+VENV_PYTHON="$VENV_DIR/bin/python"
+REQ_FILE="$BACKEND_DIR/requirements.txt"
+REQ_STAMP="$VENV_DIR/.football_ai_setup_stamp"
+ENV_FILE="$BACKEND_DIR/.env"
+NPM_STAMP="$FRONTEND_DIR/node_modules/.football_ai_npm_stamp"
 
-if [[ ! -x "$VENV_PYTHON" ]]; then
-    echo "[ERROR] Backend virtual environment not found at:"
-    echo "        $VENV_PYTHON"
-    echo "Please create it and install backend/requirements.txt first."
-    exit 1
+SETUP_ONLY=0
+REINSTALL=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --setup-only)
+            SETUP_ONLY=1
+            ;;
+        --reinstall)
+            REINSTALL=1
+            ;;
+        -h|--help)
+            echo "Usage: ./start.sh [--setup-only] [--reinstall]"
+            echo ""
+            echo "  --setup-only  Install/verify all system, Python, and Node dependencies then exit."
+            echo "  --reinstall   Force re-installation of Python and Node dependencies."
+            echo ""
+            echo "Environment overrides:"
+            echo "  BACKEND_HOST        Uvicorn bind host (default: 127.0.0.1; use 0.0.0.0 for LAN access)"
+            echo "  BACKEND_PORT        Uvicorn bind port (default: 8000)"
+            echo "  JETSON_WHEEL_INDEX  Custom pip index URL for Jetson PyTorch/ORT GPU wheels"
+            exit 0
+            ;;
+        *)
+            echo "[ERROR] Unknown argument: $arg (use --help for usage)"
+            exit 1
+            ;;
+    esac
+done
+
+info() { echo "[INFO] $*"; }
+warn() { echo "[WARN] $*" >&2; }
+err()  { echo "[ERROR] $*" >&2; }
+
+sha256_file() {
+    local target="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$target" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$target" | awk '{print $1}'
+    else
+        python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$target"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# 1. Architecture & NVIDIA Jetson detection
+# ---------------------------------------------------------------------------
+ARCH="$(uname -m)"
+IS_ARM64=0
+IS_JETSON=0
+
+if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
+    IS_ARM64=1
 fi
 
-# Ensure npm is available (also checks common Linux Node version managers)
-if ! command -v npm >/dev/null 2>&1; then
+if [[ "$IS_ARM64" -eq 1 ]]; then
+    if [[ -f /etc/nv_tegra_release ]]; then
+        IS_JETSON=1
+    elif [[ -r /proc/device-tree/compatible ]] && grep -qi tegra /proc/device-tree/compatible 2>/dev/null; then
+        IS_JETSON=1
+    fi
+fi
+
+if [[ "$IS_JETSON" -eq 1 ]]; then
+    info "Detected NVIDIA Jetson platform (arch: $ARCH)."
+    if [[ -f /etc/nv_tegra_release ]]; then
+        info "L4T release: $(head -n 1 /etc/nv_tegra_release)"
+    fi
+else
+    info "Detected platform: $(uname -s) ($ARCH)"
+fi
+
+# ---------------------------------------------------------------------------
+# 2. System packages check (Ubuntu / Debian / JetPack)
+# ---------------------------------------------------------------------------
+ensure_system_packages() {
+    if ! command -v dpkg >/dev/null 2>&1 || ! command -v apt-get >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local required_pkgs=(
+        python3 python3-venv python3-pip python3-dev
+        build-essential libopenblas-dev ffmpeg
+        fonts-dejavu-core
+        libxml2-dev libxslt1-dev zlib1g-dev
+        libjpeg-dev libpng-dev libfreetype6-dev
+        libgl1 libglib2.0-0
+        curl ca-certificates git git-lfs
+    )
+    local missing_pkgs=()
+    local pkg
+    for pkg in "${required_pkgs[@]}"; do
+        if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+            missing_pkgs+=("$pkg")
+        fi
+    done
+
+    if [[ "${#missing_pkgs[@]}" -eq 0 ]]; then
+        info "All required system packages are already installed."
+        return 0
+    fi
+
+    info "Missing system packages: ${missing_pkgs[*]}"
+    if [[ "$(id -u)" -eq 0 ]]; then
+        apt-get update && apt-get install -y "${missing_pkgs[@]}" || warn "Some system packages failed to install."
+    elif command -v sudo >/dev/null 2>&1; then
+        info "Installing missing system packages with sudo apt-get..."
+        if sudo apt-get update && sudo apt-get install -y "${missing_pkgs[@]}"; then
+            info "System packages installed."
+        else
+            warn "Could not install some system packages automatically. Install them manually with:"
+            warn "  sudo apt-get update && sudo apt-get install -y ${missing_pkgs[*]}"
+        fi
+    else
+        warn "sudo is unavailable. Please install missing packages as root:"
+        warn "  apt-get update && apt-get install -y ${missing_pkgs[*]}"
+    fi
+}
+
+ensure_system_packages
+
+# ---------------------------------------------------------------------------
+# 3. Git LFS ONNX model verification
+# ---------------------------------------------------------------------------
+ensure_models() {
+    local models=("player_detection_model.onnx" "field_detection_model.onnx")
+    local needs_lfs=0
+    local m path size
+
+    for m in "${models[@]}"; do
+        path="$MODELS_DIR/$m"
+        if [[ ! -f "$path" ]]; then
+            needs_lfs=1
+            warn "Missing model file: $path"
+        else
+            size=$(wc -c < "$path" | tr -d '[:space:]')
+            if [[ "$size" -lt 1024 ]]; then
+                needs_lfs=1
+                warn "Model file looks like a Git LFS pointer (${size} bytes): $path"
+            fi
+        fi
+    done
+
+    if [[ "$needs_lfs" -eq 1 ]]; then
+        if command -v git-lfs >/dev/null 2>&1; then
+            info "Pulling ONNX models via Git LFS..."
+            (cd "$ROOT_DIR" && git lfs install && git lfs pull) || warn "git lfs pull failed. Verify network/LFS access."
+        else
+            warn "git-lfs is not installed; cannot pull ONNX model files automatically."
+        fi
+
+        for m in "${models[@]}"; do
+            path="$MODELS_DIR/$m"
+            if [[ ! -f "$path" ]] || [[ "$(wc -c < "$path" | tr -d '[:space:]')" -lt 1024 ]]; then
+                warn "Model still missing or incomplete: $path (detection pipeline will fail until downloaded)."
+            fi
+        done
+    else
+        info "ONNX model files verified in $MODELS_DIR."
+    fi
+}
+
+ensure_models
+
+# ---------------------------------------------------------------------------
+# 4. Python 3.8+ selection & backend virtual environment setup
+# ---------------------------------------------------------------------------
+select_python() {
+    local candidate
+    for candidate in python3.10 python3.11 python3.12 python3; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+            if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then
+                command -v "$candidate"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+detect_jetson_cuda_tag() {
+    local ver=""
+    if [[ -f /usr/local/cuda/version.json ]]; then
+        ver="$(python3 -c 'import json; print(json.load(open("/usr/local/cuda/version.json"))["cuda"]["version"])' 2>/dev/null || true)"
+    fi
+    if [[ -z "$ver" ]] && command -v nvcc >/dev/null 2>&1; then
+        ver="$(nvcc --version | sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
+    fi
+    case "$ver" in
+        12.6*) echo "cu126" ;;
+        12.4*) echo "cu124" ;;
+        12.2*) echo "cu122" ;;
+        *)     echo "cu126" ;;
+    esac
+}
+
+probe_venv_imports() {
+    "$VENV_PYTHON" - <<'PY' >/dev/null 2>&1
+import fastapi
+import uvicorn
+import cv2
+import numpy
+from PIL import Image
+import docx
+import groq
+import supervision
+import transformers
+import sklearn
+import sports
+import torch
+import onnxruntime
+PY
+}
+
+check_gpu_packages() {
+    # Sets HAS_TORCH_CUDA and HAS_ORT_GPU (0 or 1)
+    HAS_TORCH_CUDA=0
+    HAS_ORT_GPU=0
+    local out
+    out="$("$VENV_PYTHON" - <<'PY' 2>/dev/null || true
+tc = 0
+og = 0
+try:
+    import torch
+    tc = 1 if torch.cuda.is_available() else 0
+except Exception:
+    pass
+try:
+    import onnxruntime as ort
+    provs = set(ort.get_available_providers())
+    og = 1 if ("CUDAExecutionProvider" in provs or "TensorrtExecutionProvider" in provs) else 0
+except Exception:
+    pass
+print(f"{tc} {og}")
+PY
+)"
+    if [[ -n "$out" ]]; then
+        HAS_TORCH_CUDA="$(echo "$out" | awk '{print $1}')"
+        HAS_ORT_GPU="$(echo "$out" | awk '{print $2}')"
+    fi
+}
+
+install_filtered_requirements() {
+    local exclude_regex="$1"
+    local tmp_req
+    tmp_req="$(mktemp)"
+    grep -Ev "$exclude_regex" "$REQ_FILE" > "$tmp_req"
+    local rc=0
+    "$VENV_PYTHON" -m pip install -r "$tmp_req" || rc=$?
+    rm -f "$tmp_req"
+    return "$rc"
+}
+
+PYTHON_BIN="$(select_python || true)"
+if [[ -z "$PYTHON_BIN" ]]; then
+    err "Python 3.8+ not found. Please install python3 and python3-venv and retry."
+    exit 1
+fi
+info "Using Python interpreter: $PYTHON_BIN ($("$PYTHON_BIN" --version 2>&1))"
+
+VENV_CREATED=0
+if [[ ! -x "$VENV_PYTHON" ]]; then
+    info "Creating backend virtual environment at $VENV_DIR..."
+    "$PYTHON_BIN" -m venv "$VENV_DIR"
+    VENV_CREATED=1
+fi
+
+REQ_HASH="$(sha256_file "$REQ_FILE")"
+INSTALLED_STAMP=""
+if [[ -f "$REQ_STAMP" ]]; then
+    INSTALLED_STAMP="$(cat "$REQ_STAMP" | tr -d '[:space:]')"
+fi
+
+NEED_PY_SETUP=0
+if [[ "$VENV_CREATED" -eq 1 || "$REINSTALL" -eq 1 || "$REQ_HASH" != "$INSTALLED_STAMP" ]]; then
+    NEED_PY_SETUP=1
+elif ! probe_venv_imports; then
+    info "Detected missing Python package imports; refreshing backend environment..."
+    NEED_PY_SETUP=1
+fi
+
+HAS_TORCH_CUDA=0
+HAS_ORT_GPU=0
+check_gpu_packages
+
+if [[ "$NEED_PY_SETUP" -eq 1 ]]; then
+    info "Installing/updating backend Python dependencies..."
+    "$VENV_PYTHON" -m pip install --upgrade pip setuptools wheel
+
+    SKIP_GPU_LINES=0
+    if [[ "$IS_JETSON" -eq 1 ]]; then
+        if [[ "$HAS_TORCH_CUDA" -eq 1 && "$HAS_ORT_GPU" -eq 1 ]]; then
+            info "Existing Jetson CUDA PyTorch and GPU ONNX Runtime detected — preserving them."
+            SKIP_GPU_LINES=1
+        else
+            CUDA_TAG="$(detect_jetson_cuda_tag)"
+            JETSON_INDEX="${JETSON_WHEEL_INDEX:-https://pypi.jetson-ai-lab.io/jp6/${CUDA_TAG}}"
+            info "Installing Jetson GPU wheels (torch, torchvision, onnxruntime-gpu) from $JETSON_INDEX..."
+            if "$VENV_PYTHON" -m pip install torch torchvision onnxruntime-gpu \
+                --index-url "$JETSON_INDEX" \
+                --extra-index-url https://pypi.org/simple; then
+                info "Jetson GPU wheels installed."
+                SKIP_GPU_LINES=1
+            else
+                warn "Failed to install Jetson GPU wheels from $JETSON_INDEX."
+                warn "Falling back to standard PyPI wheels (you can re-run with JETSON_WHEEL_INDEX=<url> ./start.sh --reinstall)."
+                "$VENV_PYTHON" -m pip install torch torchvision onnxruntime || warn "Fallback torch/onnxruntime install encountered errors."
+                SKIP_GPU_LINES=1
+            fi
+        fi
+
+        if [[ "$SKIP_GPU_LINES" -eq 1 ]]; then
+            if ! install_filtered_requirements '^(torch|torchvision|onnxruntime)([<>=!~ ]|$)'; then
+                if [[ "$IS_ARM64" -eq 1 ]]; then
+                    warn "Requirements install failed on ARM64 (often umap-learn/llvmlite). Retrying without umap-learn (Jetson uses PCA by default)..."
+                    install_filtered_requirements '^(torch|torchvision|onnxruntime|umap-learn)([<>=!~ ]|$)'
+                else
+                    exit 1
+                fi
+            fi
+        fi
+    else
+        if [[ "$HAS_TORCH_CUDA" -eq 1 && "$HAS_ORT_GPU" -eq 1 ]]; then
+            info "Existing CUDA PyTorch and GPU ONNX Runtime detected — preserving them."
+            install_filtered_requirements '^(torch|torchvision|onnxruntime)([<>=!~ ]|$)'
+        elif [[ "$HAS_TORCH_CUDA" -eq 1 ]]; then
+            info "Existing CUDA PyTorch detected — preserving torch/torchvision."
+            install_filtered_requirements '^(torch|torchvision)([<>=!~ ]|$)'
+        else
+            "$VENV_PYTHON" -m pip install -r "$REQ_FILE"
+        fi
+    fi
+
+    # Install Roboflow sports helper package without altering pinned versions
+    if ! "$VENV_PYTHON" -c "import sports" >/dev/null 2>&1; then
+        info "Installing Roboflow sports package (--no-deps)..."
+        "$VENV_PYTHON" -m pip install --no-deps "git+https://github.com/roboflow/sports.git"
+    fi
+
+    # Explicit report-generation dependency check
+    "$VENV_PYTHON" -c "import docx; from PIL import Image" || {
+        err "Report generation dependencies (python-docx / Pillow) failed to import."
+        exit 1
+    }
+
+    check_gpu_packages
+    info "Running GPU / ONNX Runtime provider diagnostics..."
+    "$VENV_PYTHON" "$BACKEND_DIR/scripts/check_gpu.py" || warn "check_gpu.py returned a non-zero exit code."
+
+    echo "$REQ_HASH" > "$REQ_STAMP"
+    info "Backend setup complete."
+else
+    info "Backend virtual environment is up to date."
+fi
+
+# ---------------------------------------------------------------------------
+# 5. First-start backend/.env bootstrap (never overwrites existing file)
+# ---------------------------------------------------------------------------
+if [[ ! -f "$ENV_FILE" ]]; then
+    DEFAULT_DEVICE="auto"
+    if [[ "$HAS_TORCH_CUDA" -eq 1 && "$HAS_ORT_GPU" -eq 1 ]]; then
+        DEFAULT_DEVICE="cuda"
+    fi
+    info "Creating default backend/.env (VISION_DEVICE=${DEFAULT_DEVICE})..."
+    cat > "$ENV_FILE" <<EOF
+# Auto-generated by start.sh on first start
+VISION_DEVICE=${DEFAULT_DEVICE}
+TEAM_REDUCER=auto
+ORT_CUDNN_CONV_ALGO_SEARCH=HEURISTIC
+GENERATE_ANNOTATED_VIDEOS=false
+SAMPLE_FPS=10
+MAX_CLIP_SECONDS=10800
+# Optional: enable Groq LLM commentary in Coach Chat and Match Reports
+# GROQ_API_KEY=
+EOF
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Node.js 18+ / npm auto-setup & frontend dependencies
+# ---------------------------------------------------------------------------
+load_node_paths() {
     set +eu
     if [[ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then
         # shellcheck disable=SC1091
         source "${NVM_DIR:-$HOME/.nvm}/nvm.sh"
     fi
+    local candidate
     for candidate in "$HOME/.volta/bin" "$HOME/.fnm" "$HOME/.asdf/shims" "/usr/local/bin"; do
         if [[ -d "$candidate" ]]; then
             PATH="$candidate:$PATH"
@@ -27,18 +407,94 @@ if ! command -v npm >/dev/null 2>&1; then
     done
     export PATH
     set -euo pipefail
+}
+
+node_major_version() {
+    if ! command -v node >/dev/null 2>&1; then
+        echo 0
+        return
+    fi
+    node -p 'parseInt(process.versions.node.split(".")[0], 10)' 2>/dev/null || echo 0
+}
+
+install_node_lts() {
+    info "Installing Node.js 20 LTS..."
+    if command -v curl >/dev/null 2>&1; then
+        set +eu
+        curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+        export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+        if [[ -s "$NVM_DIR/nvm.sh" ]]; then
+            # shellcheck disable=SC1091
+            source "$NVM_DIR/nvm.sh"
+            nvm install 20 && nvm use 20 && nvm alias default 20
+        fi
+        set -euo pipefail
+        load_node_paths
+    fi
+
+    if command -v npm >/dev/null 2>&1 && [[ "$(node_major_version)" -ge 18 ]]; then
+        info "Node.js $(node --version) installed via nvm."
+        return 0
+    fi
+
+    if command -v apt-get >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+        if [[ "$(id -u)" -eq 0 ]]; then
+            curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y nodejs
+        elif command -v sudo >/dev/null 2>&1; then
+            curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt-get install -y nodejs
+        fi
+        load_node_paths
+    fi
+}
+
+load_node_paths
+NODE_MAJOR="$(node_major_version)"
+if ! command -v npm >/dev/null 2>&1 || [[ "$NODE_MAJOR" -lt 18 ]]; then
+    warn "npm not found or Node.js < 18 (found v${NODE_MAJOR}). Attempting automatic Node.js 20 LTS install..."
+    install_node_lts
+    NODE_MAJOR="$(node_major_version)"
 fi
 
-if ! command -v npm >/dev/null 2>&1; then
-    echo "[ERROR] npm was not found in PATH."
-    echo "Please install Node.js / npm (or load your nvm environment) and try again."
+if ! command -v npm >/dev/null 2>&1 || [[ "$NODE_MAJOR" -lt 18 ]]; then
+    err "Node.js >= 18 and npm are required. Please install Node.js 20 LTS and retry."
     exit 1
 fi
+info "Using Node.js $(node --version) and npm $(npm --version)."
 
-if [[ ! -d "$FRONTEND_DIR/node_modules" ]]; then
-    echo "[INFO] Installing frontend dependencies..."
-    (cd "$FRONTEND_DIR" && npm install)
+if [[ -f "$FRONTEND_DIR/package-lock.json" ]]; then
+    NPM_HASH="$(sha256_file "$FRONTEND_DIR/package-lock.json")"
+else
+    NPM_HASH="$(sha256_file "$FRONTEND_DIR/package.json")"
 fi
+NPM_INSTALLED_STAMP=""
+if [[ -f "$NPM_STAMP" ]]; then
+    NPM_INSTALLED_STAMP="$(cat "$NPM_STAMP" | tr -d '[:space:]')"
+fi
+
+if [[ ! -d "$FRONTEND_DIR/node_modules" || "$REINSTALL" -eq 1 || "$NPM_HASH" != "$NPM_INSTALLED_STAMP" ]]; then
+    info "Installing frontend dependencies..."
+    (cd "$FRONTEND_DIR" && npm install)
+    mkdir -p "$FRONTEND_DIR/node_modules"
+    echo "$NPM_HASH" > "$NPM_STAMP"
+    info "Frontend dependencies installed."
+else
+    info "Frontend node_modules is up to date."
+fi
+
+# ---------------------------------------------------------------------------
+# 7. Exit early if --setup-only
+# ---------------------------------------------------------------------------
+if [[ "$SETUP_ONLY" -eq 1 ]]; then
+    echo ""
+    info "Setup complete (--setup-only). Start the app anytime with: ./start.sh"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# 8. Launch Backend & Frontend servers
+# ---------------------------------------------------------------------------
+BACKEND_HOST="${BACKEND_HOST:-127.0.0.1}"
+BACKEND_PORT="${BACKEND_PORT:-8000}"
 
 BACKEND_PID=""
 FRONTEND_PID=""
@@ -62,10 +518,10 @@ cleanup() {
 
 trap cleanup INT TERM EXIT
 
-echo "Starting Backend API (http://127.0.0.1:8000)..."
+echo "Starting Backend API (http://${BACKEND_HOST}:${BACKEND_PORT})..."
 (
     cd "$BACKEND_DIR"
-    exec "$VENV_PYTHON" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+    exec "$VENV_PYTHON" -m uvicorn app.main:app --reload --host "$BACKEND_HOST" --port "$BACKEND_PORT"
 ) &
 BACKEND_PID=$!
 
@@ -80,12 +536,12 @@ echo "Waiting for servers to initialize..."
 sleep 3
 
 if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
-    echo "[ERROR] Backend API failed to start. Check the output above."
+    err "Backend API failed to start. Check the output above."
     exit 1
 fi
 
 if ! kill -0 "$FRONTEND_PID" 2>/dev/null; then
-    echo "[ERROR] Frontend UI failed to start. Check the output above."
+    err "Frontend UI failed to start. Check the output above."
     exit 1
 fi
 
@@ -100,7 +556,7 @@ fi
 echo ""
 echo "Both servers are running:"
 echo "  - Frontend Dashboard : http://localhost:5173"
-echo "  - Backend API Docs   : http://127.0.0.1:8000/docs"
+echo "  - Backend API Docs   : http://${BACKEND_HOST}:${BACKEND_PORT}/docs"
 echo ""
 echo "Press Ctrl+C to stop both servers."
 

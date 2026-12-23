@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import remarkGfm from 'remark-gfm';
 import {
   Activity, ArrowUpRight, BarChart3, Bot, CheckCircle2, ChevronDown, ChevronRight, CircleAlert,
-  Clock3, Compass, Eye, FastForward, FileVideo, Flame, Gauge, Goal, Layers,
+  Clock3, Compass, Eye, FastForward, FileText, FileVideo, Flame, Gauge, Goal, Layers,
   LoaderCircle, Play, Pause, RotateCcw, Send, Shield, Sparkles, Target, Trash2, UploadCloud, Users, Video, X, Zap
 } from 'lucide-react';
 import {
@@ -1605,7 +1605,29 @@ function TabTransitionsEvents({ analytics }) {
 // ════════════════════════════════════════════════════════════════════════
 // TAB 5: KEY MOMENTS
 // ════════════════════════════════════════════════════════════════════════
-function TabKeyMoments({ analytics, onSelectTimestamp }) {
+function TabKeyMoments({ jobId, analytics, onSelectTimestamp }) {
+  const [enrichedMoments, setEnrichedMoments] = useState(null);
+  const [loadingMoments, setLoadingMoments] = useState(false);
+
+  useEffect(() => {
+    if (!jobId) return undefined;
+    let active = true;
+    setLoadingMoments(true);
+    api(`/api/jobs/${jobId}/key-moments`)
+      .then((res) => {
+        if (active && Array.isArray(res?.key_moments) && res.key_moments.length) {
+          setEnrichedMoments(res.key_moments);
+        }
+      })
+      .catch(() => {
+        if (active) setEnrichedMoments(null);
+      })
+      .finally(() => {
+        if (active) setLoadingMoments(false);
+      });
+    return () => { active = false; };
+  }, [jobId]);
+
   const advanced = analytics.advanced || {};
   const events = advanced.events || {};
   const shapeTimeline = advanced.team_shape_timeline || [];
@@ -1613,7 +1635,7 @@ function TabKeyMoments({ analytics, onSelectTimestamp }) {
   const candidateShots = events.shots_and_xg?.candidate_shots || [];
   const candidateCarries = advanced.ball_carries?.candidate_carries || [];
 
-  const keyMoments = useMemo(() => {
+  const fallbackMoments = useMemo(() => {
     const moments = [];
 
     candidateShots.forEach((shot, i) => {
@@ -1691,16 +1713,36 @@ function TabKeyMoments({ analytics, onSelectTimestamp }) {
     return moments.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
   }, [candidateShots, shapeTimeline, candidateCarries, candidateTurnovers]);
 
+  const keyMoments = useMemo(() => {
+    if (enrichedMoments?.length) {
+      return enrichedMoments.map((m) => ({
+        id: m.id,
+        timestamp: m.timestamp_seconds,
+        title: m.title,
+        category: m.mechanism_label || m.category,
+        badge: m.badge || 'info',
+        zone: m.zone,
+        desc: m.explanation || m.rule_explanation,
+        suggestion: m.coaching_suggestion,
+        openOptions: m.open_passing_options || [],
+        metrics: m.metrics || {},
+      }));
+    }
+    return fallbackMoments;
+  }, [enrichedMoments, fallbackMoments]);
+
   return (
     <div className="tab-content">
       <div className="section-header">
         <div>
           <h2>Automated Tactical Key Moments</h2>
           <p>
-            Algorithmic detection of defensive breakdowns, dangerous runs, counter transitions, and potential shots.
+            Spatial reconstruction of probable duels/turnovers, unmarked passing alternatives, breakout carries, shape stretches, and candidate shots.
           </p>
         </div>
-        <span className="count-chip">{keyMoments.length} Moments Detected</span>
+        <span className="count-chip">
+          {loadingMoments ? 'Analyzing context…' : `${keyMoments.length} Key Moments`}
+        </span>
       </div>
 
       <div className="key-moments-list">
@@ -1712,7 +1754,8 @@ function TabKeyMoments({ analytics, onSelectTimestamp }) {
           >
             <div className="moment-header">
               <h4>{moment.title}</h4>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                {moment.zone && <span className="count-chip">{moment.zone}</span>}
                 <span className={`moment-badge ${moment.badge}`}>{moment.category}</span>
                 <span className="moment-time">
                   <Clock3 size={13} /> {fmt(moment.timestamp, 1)}s
@@ -1720,6 +1763,17 @@ function TabKeyMoments({ analytics, onSelectTimestamp }) {
               </div>
             </div>
             <p className="moment-desc">{moment.desc}</p>
+            {moment.openOptions?.length > 0 && (
+              <div className="moment-open-option">
+                <b>Alternative Open Option:</b> Track #{moment.openOptions[0].track_id} unmarked
+                {' '}({moment.openOptions[0].zone} · nearest defender {fmt(moment.openOptions[0].nearest_opponent_dist_units, 0)} u · lane clearance {fmt(moment.openOptions[0].lane_clearance_units, 0)} u)
+              </div>
+            )}
+            {moment.suggestion && (
+              <div className="moment-suggestion">
+                <b>Coaching Takeaway:</b> {moment.suggestion}
+              </div>
+            )}
             <div className="moment-metrics">
               {Object.entries(moment.metrics).map(([k, v]) => (
                 <div key={k} className="moment-metric">
@@ -1751,8 +1805,29 @@ function Dashboard({ jobId, analytics, status, diagnostics, matchData }) {
   const [activeTab, setActiveTab] = useState('overview');
   const [targetTimestamp, setTargetTimestamp] = useState(0);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState('');
   const shouldScrollToReplay = useRef(false);
   const overview = analytics.overview || {};
+
+  async function handleDownloadReport() {
+    if (reportBusy) return;
+    setReportBusy(true);
+    setReportError('');
+    try {
+      const res = await api(`/api/jobs/${jobId}/report`, { method: 'POST' });
+      const link = document.createElement('a');
+      link.href = `${API_BASE}${res.download_url}`;
+      link.download = res.filename || 'match_report.docx';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (e) {
+      setReportError(e.message || 'Could not generate match report.');
+    } finally {
+      setReportBusy(false);
+    }
+  }
 
   function handleSelectMoment(ts) {
     setTargetTimestamp(ts);
@@ -1794,6 +1869,16 @@ function Dashboard({ jobId, analytics, status, diagnostics, matchData }) {
           </p>
         </div>
         <div className="heading-actions">
+          <button
+            type="button"
+            className="button-primary link-button"
+            onClick={handleDownloadReport}
+            disabled={reportBusy}
+          >
+            {reportBusy
+              ? <><LoaderCircle className="spin" size={14} /> Generating report…</>
+              : <><FileText size={14} /> Full Match Report (.docx)</>}
+          </button>
           <a className="button-secondary link-button" href={`${API_BASE}/api/jobs/${jobId}/files/analytics.json`} download>
             Export analytics JSON <ArrowUpRight size={14} />
           </a>
@@ -1802,6 +1887,12 @@ function Dashboard({ jobId, analytics, status, diagnostics, matchData }) {
           </a>
         </div>
       </section>
+      {reportError && (
+        <div className="global-error" style={{ position: 'static', marginBottom: '16px' }}>
+          <CircleAlert size={16} />{reportError}
+          <button onClick={() => setReportError('')}><X size={15} /></button>
+        </div>
+      )}
 
       {/* 5 Coach-Focused Dashboard Tabs */}
       <nav className="dashboard-tabs">
@@ -1854,6 +1945,7 @@ function Dashboard({ jobId, analytics, status, diagnostics, matchData }) {
 
       {activeTab === 'moments' && (
         <TabKeyMoments
+          jobId={jobId}
           analytics={analytics}
           onSelectTimestamp={handleSelectMoment}
         />
