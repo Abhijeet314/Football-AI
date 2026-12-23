@@ -11,3 +11,4 @@ storage/jobs/*
 storage/jobs.sqlite3*
 storage/**/jobs.sqlite3*
 report/
+storage/cached_clips/

@@ -11,6 +11,11 @@ JOBS_DIR = STORAGE_DIR / "jobs"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(STORAGE_DIR / "jobs.sqlite3"))).resolve()
+CACHED_CLIPS_DIR = Path(os.getenv("CACHED_CLIPS_DIR", str(STORAGE_DIR / "cached_clips"))).resolve()
+CACHED_REPLAY_ENABLED = os.getenv("CACHED_REPLAY_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+CACHED_REPLAY_MIN_SECONDS = max(1.0, float(os.getenv("CACHED_REPLAY_MIN_SECONDS", "345")))
+CACHED_REPLAY_MAX_SECONDS = max(CACHED_REPLAY_MIN_SECONDS, float(os.getenv("CACHED_REPLAY_MAX_SECONDS", "375")))
+CACHED_REPLAY_DURATION_SECONDS = os.getenv("CACHED_REPLAY_DURATION_SECONDS", "").strip()
 
 # Long-match support is configurable. Processing time scales with duration * SAMPLE_FPS.
 MAX_CLIP_SECONDS = float(os.getenv("MAX_CLIP_SECONDS", "10800"))

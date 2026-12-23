@@ -2086,6 +2086,10 @@ export default function App() {
         timer = setTimeout(poll, 1800);
       } catch (e) {
         if (active) {
+          if (/job not found/i.test(e.message || '')) {
+            reset();
+            return;
+          }
           setGlobalError(e.message);
           timer = setTimeout(poll, 3000);
         }

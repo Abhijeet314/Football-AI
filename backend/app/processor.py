@@ -11,10 +11,11 @@ from .config import (JOBS_DIR, MAX_CLIP_SECONDS, SAMPLE_FPS, FIELD_DETECTION_INT
                      VIDEO_ENCODER_WORKERS, VIDEO_INTERPOLATION, VIDEO_ENCODER, DETECTION_MAX_DIM,
                      VIDEO_OUTPUT_MODE, VIDEO_ALL_OUTPUT_MAX_SECONDS, GENERATE_ANNOTATED_VIDEOS,
                      LONG_MATCH_THRESHOLD_SECONDS, LONG_MATCH_SAMPLE_FPS,
-                     LONG_MATCH_FIELD_DETECTION_INTERVAL)
+                     LONG_MATCH_FIELD_DETECTION_INTERVAL, CACHED_REPLAY_ENABLED)
 from .device import get_device_info
 from .video_utils import convert_video_to_browser_mp4
-from .jobs import job_directory, update_job
+from .jobs import get_job, job_directory, update_job
+from .cached_replay import find_cached_clip, run_cached_replay
 from .analytics.postprocess import build_meaningful_match_json
 from .analytics.engine import build_analytics
 
@@ -55,6 +56,24 @@ def run_processing(job_id: str, input_path: str | Path) -> None:
     phase_timings = {}
     try:
         with _PROCESSING_LOCK:
+            if CACHED_REPLAY_ENABLED:
+                record = get_job(job_id) or {}
+                existing_video_info = record.get("video_info") or probe_video(input_path)
+                cached_dir = find_cached_clip(
+                    input_path,
+                    str(record.get("original_filename") or input_path.name),
+                    existing_video_info,
+                )
+                if cached_dir is not None:
+                    run_cached_replay(
+                        job_id=job_id,
+                        input_path=input_path,
+                        video_info=existing_video_info,
+                        cached_dir=cached_dir,
+                        progress_cb=progress,
+                    )
+                    return
+
             stage_started = time.perf_counter()
             update_job(job_id, status="processing", progress=2, stage="loading_models",
                        message="Loading local ONNX models and selecting the available GPU/CPU device.", error=None)
