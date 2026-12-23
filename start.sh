@@ -224,6 +224,7 @@ import sklearn
 import sports
 import torch
 import onnxruntime
+from google.protobuf.internal import builder
 PY
 }
 
@@ -264,6 +265,85 @@ install_filtered_requirements() {
     "$VENV_PYTHON" -m pip install -r "$tmp_req" || rc=$?
     rm -f "$tmp_req"
     return "$rc"
+}
+
+is_legacy_python() {
+    "$VENV_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info < (3, 10) else 1)'
+}
+
+install_legacy_python_requirements() {
+    local skip_gpu="$1"
+    info "Python < 3.10 detected; installing only missing dependencies with Python 3.8/3.9-compatible specs (preserving existing Jetson/CUDA packages)..."
+
+    if [[ "$REINSTALL" -eq 1 ]] || ! "$VENV_PYTHON" -c "from google.protobuf.internal import builder" >/dev/null 2>&1; then
+        info "Installing protobuf>=4.25.0,<5 into backend/.venv..."
+        "$VENV_PYTHON" -m pip install --ignore-installed --no-deps "protobuf>=4.25.0,<5"
+    fi
+
+    local missing_output
+    missing_output="$("$VENV_PYTHON" - "$skip_gpu" "$REINSTALL" <<'PY'
+import importlib
+import sys
+
+skip_gpu = sys.argv[1] == "1"
+reinstall = sys.argv[2] == "1"
+
+checks = [
+    ("fastapi", "fastapi"),
+    ("uvicorn", "uvicorn[standard]"),
+    ("multipart", "python-multipart"),
+    ("dotenv", "python-dotenv"),
+    ("groq", "groq>=0.31.0"),
+    ("cv2", "opencv-python"),
+    ("numpy", "numpy<2"),
+    ("transformers", "transformers"),
+    ("sklearn", "scikit-learn"),
+    ("more_itertools", "more-itertools"),
+    ("tqdm", "tqdm"),
+    ("supervision", "supervision"),
+    ("PIL", "Pillow"),
+    ("sentencepiece", "sentencepiece"),
+    ("lxml", "lxml>=4.9.0,<5.4"),
+    ("docx", "python-docx>=1.1.0"),
+    ("imageio_ffmpeg", "imageio-ffmpeg>=0.5.1"),
+    ("pytest", "pytest>=8.0.0"),
+]
+
+if not skip_gpu:
+    checks.extend([
+        ("torch", "torch"),
+        ("torchvision", "torchvision"),
+        ("onnxruntime", "onnxruntime"),
+    ])
+
+missing = []
+for mod_name, spec in checks:
+    if reinstall:
+        missing.append(spec)
+        continue
+    try:
+        importlib.import_module(mod_name)
+    except Exception:
+        missing.append(spec)
+
+for spec in missing:
+    print(spec)
+PY
+)"
+
+    local missing_specs=()
+    if [[ -n "$missing_output" ]]; then
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && missing_specs+=("$line")
+        done <<< "$missing_output"
+    fi
+
+    if [[ "${#missing_specs[@]}" -gt 0 ]]; then
+        info "Installing missing packages: ${missing_specs[*]}"
+        "$VENV_PYTHON" -m pip install "${missing_specs[@]}"
+    else
+        info "All Python 3.8/3.9 backend dependencies are already installed."
+    fi
 }
 
 PYTHON_BIN="$(select_python || true)"
@@ -325,7 +405,9 @@ if [[ "$NEED_PY_SETUP" -eq 1 ]]; then
         fi
 
         if [[ "$SKIP_GPU_LINES" -eq 1 ]]; then
-            if ! install_filtered_requirements '^(torch|torchvision|onnxruntime)([<>=!~ ]|$)'; then
+            if is_legacy_python; then
+                install_legacy_python_requirements 1
+            elif ! install_filtered_requirements '^(torch|torchvision|onnxruntime)([<>=!~ ]|$)'; then
                 if [[ "$IS_ARM64" -eq 1 ]]; then
                     warn "Requirements install failed on ARM64 (often umap-learn/llvmlite). Retrying without umap-learn (Jetson uses PCA by default)..."
                     install_filtered_requirements '^(torch|torchvision|onnxruntime|umap-learn)([<>=!~ ]|$)'
@@ -335,7 +417,9 @@ if [[ "$NEED_PY_SETUP" -eq 1 ]]; then
             fi
         fi
     else
-        if [[ "$HAS_TORCH_CUDA" -eq 1 && "$HAS_ORT_GPU" -eq 1 ]]; then
+        if is_legacy_python; then
+            install_legacy_python_requirements "$HAS_TORCH_CUDA"
+        elif [[ "$HAS_TORCH_CUDA" -eq 1 && "$HAS_ORT_GPU" -eq 1 ]]; then
             info "Existing CUDA PyTorch and GPU ONNX Runtime detected — preserving them."
             install_filtered_requirements '^(torch|torchvision|onnxruntime)([<>=!~ ]|$)'
         elif [[ "$HAS_TORCH_CUDA" -eq 1 ]]; then
