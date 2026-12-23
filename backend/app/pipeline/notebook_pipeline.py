@@ -363,7 +363,7 @@ class FastTeamClassifier(TeamClassifier):
             fallback_kwargs = dict(kwargs)
             fallback_kwargs.pop("batch_size", None)
             super().__init__(*args, **fallback_kwargs)
-        self.batch_size = max(1, int(getattr(self, "batch_size", requested_batch_size)))
+        self.batch_size = max(1, requested_batch_size)
         reducer_mode = os.getenv("TEAM_REDUCER", "auto").strip().lower()
         is_arm64 = __import__("platform").machine().lower() in {"aarch64", "arm64"}
         if reducer_mode == "pca" or (reducer_mode == "auto" and is_arm64):
@@ -1191,10 +1191,51 @@ def generate_sports_annotation_videos(
         detection_cache = {}
     print(f"Training detections available for reuse: {len(detection_cache)} frames")
 
-    frame_generator = sv.get_video_frames_generator(
+    def _prefetch_frames(generator, maxsize: int = 16):
+        """Decode sampled video frames in a background thread to overlap CPU decode with GPU inference."""
+        import queue
+        import threading
+
+        q: queue.Queue = queue.Queue(maxsize=max(2, int(maxsize)))
+        stop_event = threading.Event()
+        sentinel = object()
+
+        def _worker():
+            try:
+                for item in generator:
+                    while not stop_event.is_set():
+                        try:
+                            q.put((True, item), timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
+                    if stop_event.is_set():
+                        break
+            except Exception as exc:
+                q.put((False, exc))
+            finally:
+                q.put((True, sentinel))
+
+        worker = threading.Thread(target=_worker, name="frame-prefetch", daemon=True)
+        worker.start()
+        try:
+            while True:
+                ok, payload = q.get()
+                if not ok:
+                    raise payload
+                if payload is sentinel:
+                    break
+                yield payload
+        finally:
+            stop_event.set()
+            worker.join(timeout=2.0)
+
+    raw_frame_generator = sv.get_video_frames_generator(
         source_path=source_video_path,
         stride=processing_stride,
     )
+    prefetch_size = int(os.getenv("VIDEO_PREFETCH_FRAMES", "16"))
+    frame_generator = _prefetch_frames(raw_frame_generator, maxsize=prefetch_size) if prefetch_size > 0 else raw_frame_generator
 
     for sampled_frame_index, frame in enumerate(
         tqdm(

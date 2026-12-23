@@ -51,7 +51,20 @@ class LocalYoloOnnx:
             # TensorRT is preferred on Jetson; CUDA is the usual laptop provider.
             use_tensorrt = os.getenv("VISION_TENSORRT", "true" if platform.system() != "Windows" else "false").strip().lower() in {"1", "true", "yes", "on"}
             if use_tensorrt and "TensorrtExecutionProvider" in available:
-                providers.append("TensorrtExecutionProvider")
+                trt_cache_dir = Path(os.getenv("VISION_TENSORRT_CACHE_DIR", str(self.model_path.parent / "trt_cache"))).resolve()
+                trt_cache_dir.mkdir(parents=True, exist_ok=True)
+                trt_fp16 = os.getenv("VISION_TENSORRT_FP16", "true").strip().lower() in {"1", "true", "yes", "on"}
+                trt_workspace = max(256, int(os.getenv("VISION_TENSORRT_WORKSPACE_MB", "2048"))) * 1024 * 1024
+                providers.append((
+                    "TensorrtExecutionProvider",
+                    {
+                        "trt_fp16_enable": trt_fp16,
+                        "trt_engine_cache_enable": True,
+                        "trt_engine_cache_path": str(trt_cache_dir),
+                        "trt_timing_cache_enable": True,
+                        "trt_max_workspace_size": trt_workspace,
+                    },
+                ))
             if "CUDAExecutionProvider" in available:
                 # HEURISTIC avoids multi-minute cuDNN exhaustive search on Jetson GPUs.
                 algo_search = os.getenv("ORT_CUDNN_CONV_ALGO_SEARCH", "HEURISTIC").strip().upper()

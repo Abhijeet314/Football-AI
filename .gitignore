@@ -11,3 +11,6 @@ storage/jobs/*
 storage/jobs.sqlite3*
 storage/**/jobs.sqlite3*
 report/
+backend/models/trt_cache/
+storage/cached_clips/
+
