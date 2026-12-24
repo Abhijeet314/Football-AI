@@ -666,10 +666,15 @@ cleanup() {
 
 trap cleanup INT TERM EXIT
 
+UVICORN_ARGS=(--host "$BACKEND_HOST" --port "$BACKEND_PORT")
+if [[ "${UVICORN_RELOAD:-0}" == "1" ]]; then
+    UVICORN_ARGS=(--reload "${UVICORN_ARGS[@]}")
+fi
+
 echo "Starting Backend API (http://${BACKEND_HOST}:${BACKEND_PORT})..."
 (
     cd "$BACKEND_DIR"
-    exec "$VENV_PYTHON" -m uvicorn app.main:app --reload --host "$BACKEND_HOST" --port "$BACKEND_PORT"
+    exec "$VENV_PYTHON" -m uvicorn app.main:app "${UVICORN_ARGS[@]}"
 ) &
 BACKEND_PID=$!
 

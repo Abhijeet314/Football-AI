@@ -365,11 +365,13 @@ class FastTeamClassifier(TeamClassifier):
             super().__init__(*args, **fallback_kwargs)
         self.batch_size = max(1, requested_batch_size)
         reducer_mode = os.getenv("TEAM_REDUCER", "auto").strip().lower()
-        is_arm64 = __import__("platform").machine().lower() in {"aarch64", "arm64"}
-        if reducer_mode == "pca" or (reducer_mode == "auto" and is_arm64):
+        platform_mod = __import__("platform")
+        is_arm64 = platform_mod.machine().lower() in {"aarch64", "arm64"}
+        is_windows = platform_mod.system() == "Windows"
+        if reducer_mode == "pca" or (reducer_mode == "auto" and (is_arm64 or is_windows)):
             from sklearn.decomposition import PCA
 
-            # Avoids Numba/llvmlite AArch64 relocation crashes on Jetson 64GB and eliminates multi-second per-batch transform stalls.
+            # Avoids Numba/llvmlite AArch64 relocation crashes on Jetson and heavy LLVM JIT commit spikes on Windows laptops.
             self.reducer = PCA(n_components=3, random_state=42)
         self.features_model.eval()
         self.features_model.requires_grad_(False)
@@ -687,6 +689,12 @@ def fit_team_classifier(source_video_path: str, progress_callback=None, training
     fit_started = time.perf_counter()
     team_classifier.fit(crops)
     classifier_fit_seconds = time.perf_counter() - fit_started
+    crops_used = len(crops)
+    del crop_candidates, crops
+    import gc
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     if progress_callback:
         progress_callback(23, "training_teams", "Team classifier trained; cached embeddings are ready for analysis")
 
@@ -700,7 +708,7 @@ def fit_team_classifier(source_video_path: str, progress_callback=None, training
     TEAM_CLASSIFIER_SOURCE_VIDEO_PATH = source_video_path
     return {
         "training_crops_collected": crops_collected,
-        "training_crops_used": len(crops),
+        "training_crops_used": crops_used,
         "training_crop_cap": max_total_crops,
         "training_sampled_frames": scanned,
         "training_detection_calls": scanned,
@@ -1234,7 +1242,8 @@ def generate_sports_annotation_videos(
         source_path=source_video_path,
         stride=processing_stride,
     )
-    prefetch_size = int(os.getenv("VIDEO_PREFETCH_FRAMES", "16"))
+    default_prefetch = "2" if __import__("platform").system() == "Windows" else "4"
+    prefetch_size = int(os.getenv("VIDEO_PREFETCH_FRAMES", default_prefetch))
     frame_generator = _prefetch_frames(raw_frame_generator, maxsize=prefetch_size) if prefetch_size > 0 else raw_frame_generator
 
     for sampled_frame_index, frame in enumerate(
@@ -1908,6 +1917,11 @@ def generate_sports_annotation_videos(
     stitch_diagnostics = _stitch_obvious_short_track_fragments(frame_records, fps)
     track_quality = _summarize_track_quality(frame_records, fps)
     track_quality["tracklet_stitching"] = stitch_diagnostics
+
+    if isinstance(globals().get("TRAINING_DETECTION_CACHE"), dict):
+        globals()["TRAINING_DETECTION_CACHE"]["detections_by_frame"] = {}
+    import gc
+    gc.collect()
 
     # =========================================================
     # CLOSE WRITERS

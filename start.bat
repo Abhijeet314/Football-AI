@@ -510,8 +510,10 @@ if "%SETUP_ONLY%"=="1" (
 rem ---------------------------------------------------------------------------
 rem 7. Launch Backend & Frontend servers
 rem ---------------------------------------------------------------------------
+set "UVICORN_ARGS=--host %BACKEND_HOST% --port %BACKEND_PORT%"
+if "%UVICORN_RELOAD%"=="1" set "UVICORN_ARGS=--reload %UVICORN_ARGS%"
 echo Starting Backend API ^(http://%BACKEND_HOST%:%BACKEND_PORT%^)...
-start "PitchIQ Pro - Backend API" cmd /k "cd /d "%BACKEND_DIR%" && "%VENV_PYTHON%" -m uvicorn app.main:app --reload --host %BACKEND_HOST% --port %BACKEND_PORT%"
+start "PitchIQ Pro - Backend API" cmd /k "cd /d "%BACKEND_DIR%" && "%VENV_PYTHON%" -m uvicorn app.main:app %UVICORN_ARGS%"
 
 echo Starting Frontend UI ^(http://localhost:5173^)...
 set "VITE_API_PORT=%BACKEND_PORT%"

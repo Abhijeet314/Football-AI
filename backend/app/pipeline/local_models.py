@@ -73,12 +73,23 @@ class LocalYoloOnnx:
             if "CUDAExecutionProvider" in available:
                 # HEURISTIC avoids multi-minute cuDNN exhaustive search on Jetson GPUs.
                 algo_search = os.getenv("ORT_CUDNN_CONV_ALGO_SEARCH", "HEURISTIC").strip().upper()
-                providers.append(("CUDAExecutionProvider", {"cudnn_conv_algo_search": algo_search}))
+                providers.append((
+                    "CUDAExecutionProvider",
+                    {
+                        "cudnn_conv_algo_search": algo_search,
+                        "arena_extend_strategy": "kSameAsRequested",
+                    },
+                ))
             if requested in {"cuda", "cuda:0", "gpu"} and not providers:
                 raise RuntimeError("CUDA/TensorRT requested, but ONNX Runtime has no GPU execution provider.")
+        has_gpu_provider = bool(providers)
         providers.append("CPUExecutionProvider")
         options = ort.SessionOptions()
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if has_gpu_provider:
+            options.enable_cpu_mem_arena = False
+            options.intra_op_num_threads = 2
+            options.inter_op_num_threads = 1
         self.session = ort.InferenceSession(str(self.model_path), sess_options=options, providers=providers)
         self.input_name = self.session.get_inputs()[0].name
         shape = self.session.get_inputs()[0].shape
@@ -90,13 +101,23 @@ class LocalYoloOnnx:
         ):
             raise RuntimeError(f"{task} ONNX session did not activate a GPU provider: {self.providers}")
         self.output_name = self.session.get_outputs()[0].name
+        # Preallocate reusable letterbox and CHW float32 input buffers to avoid per-frame allocations.
+        self._canvas = np.full((self.size, self.size, 3), 114, dtype=np.uint8)
+        self._tensor = np.empty((1, 3, self.size, self.size), dtype=np.float32)
 
     def _run(self, frame: np.ndarray):
-        lb = _letterbox(frame, self.size)
-        image = cv2.cvtColor(lb.image, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        tensor = np.transpose(image, (2, 0, 1))[None]
-        output = self.session.run([self.output_name], {self.input_name: tensor})[0]
-        return np.asarray(output)[0], lb
+        h, w = frame.shape[:2]
+        scale = min(self.size / w, self.size / h)
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        left, top = (self.size - nw) // 2, (self.size - nh) // 2
+        self._canvas.fill(114)
+        cv2.resize(frame, (nw, nh), dst=self._canvas[top:top + nh, left:left + nw], interpolation=cv2.INTER_LINEAR)
+        inv_255 = np.float32(1.0 / 255.0)
+        np.multiply(self._canvas[:, :, 2], inv_255, out=self._tensor[0, 0], casting="unsafe")
+        np.multiply(self._canvas[:, :, 1], inv_255, out=self._tensor[0, 1], casting="unsafe")
+        np.multiply(self._canvas[:, :, 0], inv_255, out=self._tensor[0, 2], casting="unsafe")
+        output = self.session.run([self.output_name], {self.input_name: self._tensor})[0]
+        return np.asarray(output)[0], _Letterbox(self._canvas, scale, float(left), float(top))
 
     @staticmethod
     def _rows(output: np.ndarray, fields: int) -> np.ndarray:
