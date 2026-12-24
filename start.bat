@@ -514,7 +514,8 @@ echo Starting Backend API ^(http://%BACKEND_HOST%:%BACKEND_PORT%^)...
 start "PitchIQ Pro - Backend API" cmd /k "cd /d "%BACKEND_DIR%" && "%VENV_PYTHON%" -m uvicorn app.main:app --reload --host %BACKEND_HOST% --port %BACKEND_PORT%"
 
 echo Starting Frontend UI ^(http://localhost:5173^)...
-start "PitchIQ Pro - Frontend UI" cmd /k "cd /d "%FRONTEND_DIR%" && set VITE_API_PORT=%BACKEND_PORT% && npm run dev"
+set "VITE_API_PORT=%BACKEND_PORT%"
+start "PitchIQ Pro - Frontend UI" cmd /k "cd /d "%FRONTEND_DIR%" && npm run dev"
 
 if "%NO_BROWSER%"=="0" (
     echo Waiting for servers to initialize...
