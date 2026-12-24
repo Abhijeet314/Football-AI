@@ -36,6 +36,11 @@ class LocalYoloOnnx:
 
     def __init__(self, model_path: Path, task: str):
         try:
+            from ..device import prepare_windows_cuda_dlls
+            prepare_windows_cuda_dlls()
+        except Exception:
+            pass
+        try:
             import onnxruntime as ort
         except ImportError as exc:
             raise RuntimeError("ONNX Runtime is required for local models. Install backend/requirements.txt.") from exc

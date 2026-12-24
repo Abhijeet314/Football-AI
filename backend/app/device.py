@@ -5,6 +5,79 @@ import platform
 from functools import lru_cache
 
 
+_DLL_DIR_HANDLES = []
+_WINDOWS_DLLS_PREPARED = False
+
+
+def prepare_windows_cuda_dlls() -> None:
+    """Register PyTorch/NVIDIA pip-package DLL directories on Windows so ONNX Runtime finds CUDA/cuDNN."""
+    global _WINDOWS_DLLS_PREPARED
+    if platform.system() != "Windows" or _WINDOWS_DLLS_PREPARED:
+        return
+    _WINDOWS_DLLS_PREPARED = True
+    try:
+        from pathlib import Path
+        import site
+        import sys
+    except Exception:
+        return
+
+    candidate_dirs = []
+    try:
+        import torch
+        torch_lib = Path(torch.__file__).resolve().parent / "lib"
+        if torch_lib.is_dir():
+            candidate_dirs.append(torch_lib)
+    except Exception:
+        pass
+
+    search_roots = []
+    try:
+        search_roots.extend(site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        search_roots.append(str(Path(sys.prefix) / "Lib" / "site-packages"))
+    except Exception:
+        pass
+
+    seen_roots = set()
+    for root in search_roots:
+        if not root or root in seen_roots:
+            continue
+        seen_roots.add(root)
+        nvidia_dir = Path(root) / "nvidia"
+        if nvidia_dir.is_dir():
+            for sub in nvidia_dir.iterdir():
+                if not sub.is_dir():
+                    continue
+                for leaf in ("bin", "lib"):
+                    d = sub / leaf
+                    if d.is_dir():
+                        candidate_dirs.append(d)
+
+    path_entries = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    path_set = {p.lower() for p in path_entries}
+    for d in candidate_dirs:
+        ds = str(d)
+        if ds.lower() not in path_set:
+            path_entries.insert(0, ds)
+            path_set.add(ds.lower())
+        if hasattr(os, "add_dll_directory"):
+            try:
+                _DLL_DIR_HANDLES.append(os.add_dll_directory(ds))
+            except OSError:
+                pass
+    os.environ["PATH"] = os.pathsep.join(path_entries)
+
+    try:
+        import onnxruntime as ort
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
+    except Exception:
+        pass
+
+
 @lru_cache(maxsize=1)
 def _prewarm_umap_before_cuda() -> None:
     """Only pre-warm UMAP if explicitly requested via TEAM_REDUCER=umap on aarch64."""
@@ -67,6 +140,8 @@ def configure_vision_device() -> dict:
         effective = "cuda:0" if torch_available else "cpu"
     else:  # auto
         effective = "cuda:0" if torch_available else "cpu"
+
+    prepare_windows_cuda_dlls()
 
     ort_providers = None
     ort_error = None

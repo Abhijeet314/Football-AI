@@ -88,7 +88,7 @@ chmod +x start.sh
    - **Installs Jetson GPU wheels if missing**: On Jetson without GPU wheels, attempts to install `torch`, `torchvision`, and `onnxruntime-gpu` from the Jetson AI Lab wheel index (customizable via `JETSON_WHEEL_INDEX`).
    - **Supports both Python 3.10+ and Python 3.8/3.9 (JetPack 5)**: If Python `< 3.10` is detected (such as Ubuntu 20.04 / JetPack 5's Python 3.8), `start.sh` automatically installs Python 3.8-compatible package versions (including `lxml<5.4` and `protobuf 4.25.x` inside `.venv`), skips `umap-learn` on ARM64 (Jetson uses fast `PCA` by default), and installs `roboflow/sports` (`--no-deps`) + `python-docx`.
 5. **Creates `backend/.env` on first run**: Generates sensible defaults (`VISION_DEVICE=cuda` when GPU is ready) without ever overwriting an existing `.env`.
-6. **Sets up Node.js 18+ & Frontend**: Locates `node`/`npm` (from `PATH`, `nvm`, `volta`, `fnm`, `asdf`, or `/usr/local/bin`), auto-installs **Node.js 20 LTS** if missing or `< v18`, and runs `npm install` in `frontend/` whenever dependencies change.
+6. **Sets up Node.js 20.19+ / 22.12+ & Frontend**: Locates `node`/`npm` (from `PATH`, `nvm`, `volta`, `fnm`, `asdf`, or `/usr/local/bin`), auto-installs **Node.js 20 LTS** if missing or incompatible with Vite 8 (`^20.19.0 || >=22.12.0`), and runs `npm ci` in `frontend/` whenever dependencies change.
 7. **Launches both servers**:
    - Frontend Dashboard: `http://localhost:5173`
    - Backend API & Swagger Docs: `http://127.0.0.1:8000/docs`
@@ -136,8 +136,8 @@ On Windows 10 / Windows 11, use **`start.bat`** (do not run `start.sh` on Window
 ### 1. One-time Windows Prerequisites
 Install these tools first if you don't already have them:
 - **Python 3.10, 3.11, or 3.12** (**Python 3.12 recommended** — avoid Python 3.14, as several ML wheels do not exist for it yet). Check **"Add Python to PATH"** in the installer.
-- **Node.js 20 LTS** from [nodejs.org](https://nodejs.org/) (includes `npm`).
-- **Git + Git LFS** from [git-scm.com](https://git-scm.com/) so `backend\models\*.onnx` are full ~275 MB files.
+- **Node.js 20.19+ LTS or 22.12+ LTS** from [nodejs.org](https://nodejs.org/) (includes `npm`; required by Vite 8).
+- **Git + Git LFS** from [git-scm.com](https://git-scm.com/) so `backend\models\*.onnx` are full ~275 MB files and the pinned `roboflow/sports` package can be installed.
 - *(For NVIDIA GPUs)* An up-to-date **NVIDIA GPU Driver** (`nvidia-smi` should work in PowerShell).
 
 ### 2. Start the App with `start.bat`
@@ -148,29 +148,32 @@ start.bat
 ```
 
 ### What `start.bat` does automatically
-1. Finds a compatible Python (`3.12` → `3.11` → `3.10` → `3.8+`) and creates `backend\.venv`.
-2. Installs `backend\requirements.txt` (automatically preserving CUDA PyTorch and `onnxruntime-gpu` if already installed), installs `roboflow/sports` (`--no-deps`), and verifies `python-docx` + `Pillow`.
-3. Runs `backend\scripts\check_gpu.py` to display your active CPU/GPU providers.
-4. Creates a default `backend\.env` if you don't have one yet.
-5. Runs `npm install` in `frontend\` if `node_modules` is missing or `package-lock.json` changed.
-6. Opens **two command windows** (`PitchIQ Pro - Backend API` on port `8000` and `PitchIQ Pro - Frontend UI` on port `5173`) and opens `http://localhost:5173` in your default browser.
+1. Verifies both ONNX model files in `backend\models\` are full ~275 MB binaries (runs `git lfs pull` automatically if pointer files are detected).
+2. Finds a compatible Python (`3.12` → `3.11` → `3.10` → `3.8+`) and creates `backend\.venv`.
+3. Detects NVIDIA GPUs via `nvidia-smi`, installs CUDA PyTorch (`cu126`) + `onnxruntime-gpu` automatically (preserving existing GPU packages and falling back safely to CPU if needed), installs pinned `backend\requirements.txt` and `roboflow/sports` (`--no-deps`), and verifies all core imports.
+4. Runs `backend\scripts\check_gpu.py` to display your active CPU/GPU providers.
+5. Creates a default `backend\.env` if you don't have one yet (`VISION_DEVICE=cuda` when GPU is ready).
+6. Checks Node.js version (`^20.19.0 || >=22.12.0`) and runs `npm ci` in `frontend\` if `node_modules` is missing or `package-lock.json` changed.
+7. Opens **two command windows** (`PitchIQ Pro - Backend API` on port `8000` and `PitchIQ Pro - Frontend UI` on port `5173`, passing `VITE_API_PORT`) and opens `http://localhost:5173` in your default browser.
    - To stop the app on Windows, close those two terminal windows (or press `Ctrl+C` in each).
 
 Useful flags on Windows:
 ```bat
 start.bat --setup-only
 start.bat --reinstall
+start.bat --no-browser
 ```
 
-### 3. Enabling NVIDIA GPU Acceleration on Windows (Highly Recommended)
-Standard `pip install` on Windows defaults to CPU builds of PyTorch and ONNX Runtime unless you install CUDA wheels. If your Windows PC/laptop has an NVIDIA GPU:
+### 3. NVIDIA GPU Acceleration on Windows (Automatic, Plus Manual Script)
+`start.bat` automatically detects an NVIDIA GPU via `nvidia-smi` and installs CUDA-enabled PyTorch (`cu126`) and `onnxruntime-gpu==1.26.0` (CUDA 12.x compatible) into `backend\.venv` on first setup (no separate system-wide CUDA Toolkit required — PyTorch's bundled CUDA/cuDNN DLLs are registered automatically).
 
-1. Run `start.bat --setup-only` once so `backend\.venv` is created.
-2. Close any running backend window, open **PowerShell** in the project root, and run:
+If you ever want to manually re-install or repair the Windows GPU wheels:
+
+1. Close any running backend window, open **PowerShell** in the project root, and run:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\backend\scripts\setup_gpu_windows.ps1 -InstallOnnxRuntimeGpu
    ```
-   This installs CUDA-enabled PyTorch (`cu126`) and `onnxruntime-gpu==1.20.2`, then verifies `CUDAExecutionProvider`.
+   This installs CUDA-enabled PyTorch (`cu126`) and `onnxruntime-gpu==1.26.0`, then verifies `CUDAExecutionProvider`.
 3. In `backend\.env`, make sure you have:
    ```env
    VISION_DEVICE=cuda
@@ -205,7 +208,7 @@ source .venv/bin/activate          # Windows PowerShell: .\.venv\Scripts\Activat
 # Upgrade pip & install dependencies
 python -m pip install --upgrade pip setuptools wheel
 python -m pip install -r requirements.txt
-python -m pip install --no-deps "git+https://github.com/roboflow/sports.git"
+python -m pip install --no-deps "git+https://github.com/roboflow/sports.git@8bf418a1e493325ea39edebc67f3f53cee5f2de0"
 
 # (Windows NVIDIA GPU only) Run scripts/setup_gpu_windows.ps1 -InstallOnnxRuntimeGpu
 

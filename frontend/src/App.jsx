@@ -10,7 +10,12 @@ import {
   Tooltip, XAxis, YAxis
 } from 'recharts';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '');
+const DEFAULT_API_HOST =
+  typeof window !== 'undefined' && window.location?.hostname
+    ? (window.location.hostname === 'localhost' ? '127.0.0.1' : window.location.hostname)
+    : '127.0.0.1';
+const DEFAULT_API_PORT = import.meta.env.VITE_API_PORT || '8000';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || `http://${DEFAULT_API_HOST}:${DEFAULT_API_PORT}`).replace(/\/$/, '');
 const ReactMarkdown = lazy(() => import('react-markdown'));
 const TEAM_COLORS = { 0: '#57c7ff', 1: '#ff6ea8' };
 const PITCH_W = 12000;

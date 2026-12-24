@@ -11,6 +11,7 @@ REQ_FILE="$BACKEND_DIR/requirements.txt"
 REQ_STAMP="$VENV_DIR/.football_ai_setup_stamp"
 ENV_FILE="$BACKEND_DIR/.env"
 NPM_STAMP="$FRONTEND_DIR/node_modules/.football_ai_npm_stamp"
+SPORTS_PKG="git+https://github.com/roboflow/sports.git@8bf418a1e493325ea39edebc67f3f53cee5f2de0"
 
 SETUP_ONLY=0
 REINSTALL=0
@@ -193,7 +194,16 @@ select_python() {
     return 1
 }
 
+detect_jetson_jp_tag() {
+    if [[ -f /etc/nv_tegra_release ]] && grep -qE 'R35(\.|[^0-9])' /etc/nv_tegra_release 2>/dev/null; then
+        echo "jp5"
+    else
+        echo "jp6"
+    fi
+}
+
 detect_jetson_cuda_tag() {
+    local jp_tag="${1:-jp6}"
     local ver=""
     if [[ -f /usr/local/cuda/version.json ]]; then
         ver="$(python3 -c 'import json; print(json.load(open("/usr/local/cuda/version.json"))["cuda"]["version"])' 2>/dev/null || true)"
@@ -205,7 +215,14 @@ detect_jetson_cuda_tag() {
         12.6*) echo "cu126" ;;
         12.4*) echo "cu124" ;;
         12.2*) echo "cu122" ;;
-        *)     echo "cu126" ;;
+        11.4*) echo "cu114" ;;
+        *)
+            if [[ "$jp_tag" == "jp5" ]]; then
+                echo "cu114"
+            else
+                echo "cu126"
+            fi
+            ;;
     esac
 }
 
@@ -355,8 +372,35 @@ info "Using Python interpreter: $PYTHON_BIN ($("$PYTHON_BIN" --version 2>&1))"
 
 VENV_CREATED=0
 if [[ ! -x "$VENV_PYTHON" ]]; then
-    info "Creating backend virtual environment at $VENV_DIR..."
-    "$PYTHON_BIN" -m venv "$VENV_DIR"
+    if [[ "$IS_JETSON" -eq 1 ]] && "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info < (3, 10) else 1)' 2>/dev/null; then
+        if "$PYTHON_BIN" - <<'PY' >/dev/null 2>&1
+has_gpu = False
+try:
+    import torch
+    if torch.cuda.is_available():
+        has_gpu = True
+except Exception:
+    pass
+try:
+    import onnxruntime as ort
+    provs = set(ort.get_available_providers())
+    if "CUDAExecutionProvider" in provs or "TensorrtExecutionProvider" in provs:
+        has_gpu = True
+except Exception:
+    pass
+raise SystemExit(0 if has_gpu else 1)
+PY
+        then
+            info "JetPack 5 / Python < 3.10 system GPU packages detected; creating venv with --system-site-packages..."
+            "$PYTHON_BIN" -m venv --system-site-packages "$VENV_DIR"
+        else
+            info "Creating backend virtual environment at $VENV_DIR..."
+            "$PYTHON_BIN" -m venv "$VENV_DIR"
+        fi
+    else
+        info "Creating backend virtual environment at $VENV_DIR..."
+        "$PYTHON_BIN" -m venv "$VENV_DIR"
+    fi
     VENV_CREATED=1
 fi
 
@@ -388,19 +432,24 @@ if [[ "$NEED_PY_SETUP" -eq 1 ]]; then
             info "Existing Jetson CUDA PyTorch and GPU ONNX Runtime detected — preserving them."
             SKIP_GPU_LINES=1
         else
-            CUDA_TAG="$(detect_jetson_cuda_tag)"
-            JETSON_INDEX="${JETSON_WHEEL_INDEX:-https://pypi.jetson-ai-lab.io/jp6/${CUDA_TAG}}"
+            JP_TAG="$(detect_jetson_jp_tag)"
+            CUDA_TAG="$(detect_jetson_cuda_tag "$JP_TAG")"
+            JETSON_INDEX="${JETSON_WHEEL_INDEX:-https://pypi.jetson-ai-lab.io/${JP_TAG}/${CUDA_TAG}}"
             info "Installing Jetson GPU wheels (torch, torchvision, onnxruntime-gpu) from $JETSON_INDEX..."
             if "$VENV_PYTHON" -m pip install torch torchvision onnxruntime-gpu \
                 --index-url "$JETSON_INDEX" \
                 --extra-index-url https://pypi.org/simple; then
                 info "Jetson GPU wheels installed."
-                SKIP_GPU_LINES=1
+                if "$VENV_PYTHON" -c "import torch, torchvision, onnxruntime" >/dev/null 2>&1; then
+                    SKIP_GPU_LINES=1
+                fi
             else
                 warn "Failed to install Jetson GPU wheels from $JETSON_INDEX."
                 warn "Falling back to standard PyPI wheels (you can re-run with JETSON_WHEEL_INDEX=<url> ./start.sh --reinstall)."
-                "$VENV_PYTHON" -m pip install torch torchvision onnxruntime || warn "Fallback torch/onnxruntime install encountered errors."
-                SKIP_GPU_LINES=1
+                "$VENV_PYTHON" -m pip install "torch>=2.6.0,<3" "torchvision>=0.21.0,<1" "onnxruntime>=1.20,<2" || warn "Fallback torch/onnxruntime install encountered errors."
+                if "$VENV_PYTHON" -c "import torch, torchvision, onnxruntime" >/dev/null 2>&1; then
+                    SKIP_GPU_LINES=1
+                fi
             fi
         fi
 
@@ -414,6 +463,12 @@ if [[ "$NEED_PY_SETUP" -eq 1 ]]; then
                 else
                     exit 1
                 fi
+            fi
+        else
+            if is_legacy_python; then
+                install_legacy_python_requirements 0
+            else
+                "$VENV_PYTHON" -m pip install -r "$REQ_FILE"
             fi
         fi
     else
@@ -430,15 +485,15 @@ if [[ "$NEED_PY_SETUP" -eq 1 ]]; then
         fi
     fi
 
-    # Install Roboflow sports helper package without altering pinned versions
+    # Install pinned Roboflow sports helper package without altering pinned versions
     if ! "$VENV_PYTHON" -c "import sports" >/dev/null 2>&1; then
-        info "Installing Roboflow sports package (--no-deps)..."
-        "$VENV_PYTHON" -m pip install --no-deps "git+https://github.com/roboflow/sports.git"
+        info "Installing pinned Roboflow sports package (--no-deps)..."
+        "$VENV_PYTHON" -m pip install --no-deps "$SPORTS_PKG"
     fi
 
-    # Explicit report-generation dependency check
-    "$VENV_PYTHON" -c "import docx; from PIL import Image" || {
-        err "Report generation dependencies (python-docx / Pillow) failed to import."
+    # Explicit full import verification before stamping setup complete
+    probe_venv_imports || {
+        err "One or more required backend Python packages failed to import; not marking setup complete."
         exit 1
     }
 
@@ -501,6 +556,13 @@ node_major_version() {
     node -p 'parseInt(process.versions.node.split(".")[0], 10)' 2>/dev/null || echo 0
 }
 
+node_version_ok() {
+    if ! command -v node >/dev/null 2>&1; then
+        return 1
+    fi
+    node -e 'const [maj,min]=process.versions.node.split(".").map(Number); process.exit((maj===20&&min>=19)||(maj===22&&min>=12)||maj>22?0:1)' >/dev/null 2>&1
+}
+
 install_node_lts() {
     info "Installing Node.js 20 LTS..."
     if command -v curl >/dev/null 2>&1; then
@@ -516,7 +578,7 @@ install_node_lts() {
         load_node_paths
     fi
 
-    if command -v npm >/dev/null 2>&1 && [[ "$(node_major_version)" -ge 18 ]]; then
+    if command -v npm >/dev/null 2>&1 && node_version_ok; then
         info "Node.js $(node --version) installed via nvm."
         return 0
     fi
@@ -532,15 +594,13 @@ install_node_lts() {
 }
 
 load_node_paths
-NODE_MAJOR="$(node_major_version)"
-if ! command -v npm >/dev/null 2>&1 || [[ "$NODE_MAJOR" -lt 18 ]]; then
-    warn "npm not found or Node.js < 18 (found v${NODE_MAJOR}). Attempting automatic Node.js 20 LTS install..."
+if ! command -v npm >/dev/null 2>&1 || ! node_version_ok; then
+    warn "npm not found or Node.js version unsupported for Vite 8 (need ^20.19.0 or >=22.12.0; found $(node -v 2>/dev/null || echo 'none')). Attempting automatic Node.js 20 LTS install..."
     install_node_lts
-    NODE_MAJOR="$(node_major_version)"
 fi
 
-if ! command -v npm >/dev/null 2>&1 || [[ "$NODE_MAJOR" -lt 18 ]]; then
-    err "Node.js >= 18 and npm are required. Please install Node.js 20 LTS and retry."
+if ! command -v npm >/dev/null 2>&1 || ! node_version_ok; then
+    err "Node.js ^20.19.0 or >=22.12.0 and npm are required for Vite 8 (found $(node -v 2>/dev/null || echo 'none')). Please install Node.js 20.19+ or 22.12+ LTS and retry."
     exit 1
 fi
 info "Using Node.js $(node --version) and npm $(npm --version)."
@@ -557,7 +617,11 @@ fi
 
 if [[ ! -d "$FRONTEND_DIR/node_modules" || "$REINSTALL" -eq 1 || "$NPM_HASH" != "$NPM_INSTALLED_STAMP" ]]; then
     info "Installing frontend dependencies..."
-    (cd "$FRONTEND_DIR" && npm install)
+    if [[ -f "$FRONTEND_DIR/package-lock.json" ]]; then
+        (cd "$FRONTEND_DIR" && (npm ci || (warn "npm ci failed; retrying with npm install..." && npm install)))
+    else
+        (cd "$FRONTEND_DIR" && npm install)
+    fi
     mkdir -p "$FRONTEND_DIR/node_modules"
     echo "$NPM_HASH" > "$NPM_STAMP"
     info "Frontend dependencies installed."
@@ -612,7 +676,7 @@ BACKEND_PID=$!
 echo "Starting Frontend UI (http://localhost:5173)..."
 (
     cd "$FRONTEND_DIR"
-    exec npm run dev
+    exec env VITE_API_PORT="$BACKEND_PORT" npm run dev
 ) &
 FRONTEND_PID=$!
 
